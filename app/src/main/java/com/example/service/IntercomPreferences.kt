@@ -1,0 +1,73 @@
+package com.example.service
+
+import android.content.Context
+import com.example.network.AudioOutputMode
+import com.example.network.TalkMode
+import com.example.network.defaultDeviceDisplayName
+
+data class StoredIntercomSettings(
+    val riderName: String = defaultDeviceDisplayName(),
+    val voxThreshold: Float = 0.18f,
+    val talkMode: TalkMode = TalkMode.ALWAYS_ON_VOX,
+    val audioOutputMode: AudioOutputMode = AudioOutputMode.AUTO_BLUETOOTH
+)
+
+/**
+ * SharedPreferences-backed persistence for Rider Name and intercom audio preferences.
+ * Reads synchronously on launch so Rider Name appears immediately with zero UI flicker.
+ */
+class IntercomPreferences(context: Context) {
+
+    companion object {
+        private const val PREFS_NAME = "boncengtalk_rider_prefs"
+        private const val KEY_RIDER_NAME = "rider_name"
+        private const val KEY_VOX_THRESHOLD = "vox_threshold"
+        private const val KEY_TALK_MODE = "talk_mode"
+        private const val KEY_AUDIO_OUTPUT = "audio_output"
+    }
+
+    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun loadSettings(): StoredIntercomSettings {
+        val savedName = prefs.getString(KEY_RIDER_NAME, null)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: defaultDeviceDisplayName()
+
+        val savedVox = prefs.getFloat(KEY_VOX_THRESHOLD, 0.18f).coerceIn(0f, 1f)
+
+        val savedTalkMode = runCatching {
+            TalkMode.valueOf(prefs.getString(KEY_TALK_MODE, TalkMode.ALWAYS_ON_VOX.name).orEmpty())
+        }.getOrDefault(TalkMode.ALWAYS_ON_VOX)
+
+        val savedAudioOutput = runCatching {
+            AudioOutputMode.valueOf(
+                prefs.getString(KEY_AUDIO_OUTPUT, AudioOutputMode.AUTO_BLUETOOTH.name).orEmpty()
+            )
+        }.getOrDefault(AudioOutputMode.AUTO_BLUETOOTH)
+
+        return StoredIntercomSettings(
+            riderName = savedName,
+            voxThreshold = savedVox,
+            talkMode = savedTalkMode,
+            audioOutputMode = savedAudioOutput
+        )
+    }
+
+    fun saveRiderName(name: String) {
+        val sanitized = name.trim().take(24)
+        prefs.edit().putString(KEY_RIDER_NAME, sanitized).apply()
+    }
+
+    fun saveVoxThreshold(threshold: Float) {
+        prefs.edit().putFloat(KEY_VOX_THRESHOLD, threshold.coerceIn(0f, 1f)).apply()
+    }
+
+    fun saveTalkMode(mode: TalkMode) {
+        prefs.edit().putString(KEY_TALK_MODE, mode.name).apply()
+    }
+
+    fun saveAudioOutputMode(mode: AudioOutputMode) {
+        prefs.edit().putString(KEY_AUDIO_OUTPUT, mode.name).apply()
+    }
+}

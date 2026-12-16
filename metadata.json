@@ -1,0 +1,6 @@
+{
+  "name": "BoncengTalk",
+  "description": "Aplikasi interkom motor offline 1-on-1 (Mode Boncengan) menggunakan Google Nearby Connections, audio full-duplex low-latency, routing Bluetooth TWS, dan filter angin VOX.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

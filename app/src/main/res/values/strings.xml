@@ -1,0 +1,58 @@
+<resources>
+    <string name="app_name">BoncengTalk</string>
+    <string name="app_tagline">INTERKOM GRUP TOURING OFFLINE</string>
+
+    <!-- Roles & Actions -->
+    <string name="role_host_title">Jadi Host (Road Captain)</string>
+    <string name="role_host_subtitle">Buat Room Grup (3–6 Motor) • Tetap terbuka untuk rider lain</string>
+    <string name="role_member_title">Gabung Grup (Rider)</string>
+    <string name="role_member_subtitle">Cari &amp; sambungkan otomatis ke Room Road Captain</string>
+    <string name="action_cancel">Batalkan</string>
+    <string name="action_disconnect">Putuskan Koneksi</string>
+    <string name="action_mute">MUTE</string>
+    <string name="action_unmute">MIC AKTIF</string>
+    <string name="action_ptt_hold">TAHAN UNTUK BICARA</string>
+    <string name="action_ptt_talking">SEDANG BERBICARA</string>
+
+    <!-- Talk Modes -->
+    <string name="talk_mode_vox">Always-On (VOX)</string>
+    <string name="talk_mode_ptt">Push-to-Talk</string>
+
+    <!-- Audio Output Modes -->
+    <string name="audio_output_title">Output Audio</string>
+    <string name="audio_output_bt">Bluetooth TWS</string>
+    <string name="audio_output_wired">Headset Kabel</string>
+    <string name="audio_output_speaker">Speaker HP</string>
+
+    <!-- VOX / Wind Filter -->
+    <string name="vox_title">Filter Angin (VOX)</string>
+    <string name="vox_transmitting">Suara Terkirim (40ms)</string>
+    <string name="vox_gated">Gate Tertutup (Hemat Bandwidth)</string>
+    <string name="vox_muted">Mikrofon Dimatikan</string>
+    <string name="vox_ptt_idle">Tahan Tombol untuk Bicara</string>
+
+    <!-- Connection Status -->
+    <string name="status_idle">Siap Touring</string>
+    <string name="status_advertising">Room Terbuka • Menunggu Rider…</string>
+    <string name="status_discovering">Mencari Road Captain…</string>
+    <string name="status_connecting">Menyambungkan ke Grup…</string>
+    <string name="status_connected">Terhubung ke Grup</string>
+    <string name="status_reconnecting">Menyambung Ulang…</string>
+
+    <!-- Permissions -->
+    <string name="perm_title">Izin Diperlukan</string>
+    <string name="perm_subtitle">BoncengTalk membutuhkan izin berikut agar interkom grup offline dan audio Bluetooth TWS bekerja optimal bahkan saat layar mati.</string>
+    <string name="perm_request_button">Berikan Semua Izin</string>
+    <string name="perm_open_settings">Buka Pengaturan Aplikasi</string>
+
+    <!-- Notifications -->
+    <string name="notif_channel_name">Koneksi Interkom BoncengTalk</string>
+    <string name="notif_channel_desc">Menjaga suara interkom grup tetap aktif saat layar mati atau membuka Google Maps.</string>
+    <string name="notif_action_mute">Mute</string>
+    <string name="notif_action_unmute">Unmute</string>
+    <string name="notif_action_disconnect">Putuskan</string>
+
+    <!-- Rider Name -->
+    <string name="rider_name_label">Nama Rider</string>
+    <string name="rider_name_placeholder">Contoh: Budi - NMAX, Raka, dll</string>
+</resources>
