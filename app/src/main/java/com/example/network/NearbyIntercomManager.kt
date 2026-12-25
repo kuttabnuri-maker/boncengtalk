@@ -611,7 +611,6 @@ class NearbyIntercomManager(
 
         val friendlyReason = "$prefix: ${friendlyNearbyError(error, statusCode)}"
         val isNonRetryableRadioOrPermissionError = statusCode == ConnectionsStatusCodes.STATUS_RADIO_ERROR ||
-            statusCode == ConnectionsStatusCodes.STATUS_BLUETOOTH_ERROR ||
             statusCode == STATUS_MISSING_PERMISSION ||
             statusCode == ConnectionsStatusCodes.API_CONNECTION_FAILED_ALREADY_IN_USE
 
@@ -759,7 +758,6 @@ class NearbyIntercomManager(
         val msg = error.localizedMessage.orEmpty()
         return when {
             statusCode == ConnectionsStatusCodes.STATUS_RADIO_ERROR ||
-                statusCode == ConnectionsStatusCodes.STATUS_BLUETOOTH_ERROR ||
                 msg.contains("8007") ||
                 msg.contains("STATUS_RADIO_ERROR") -> {
                 "Radio Bluetooth/Wi-Fi tidak merespons (kode 8007). Pastikan Bluetooth & Wi-Fi menyala di perangkat fisik."

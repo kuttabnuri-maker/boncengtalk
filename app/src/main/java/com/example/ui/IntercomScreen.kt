@@ -47,9 +47,13 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -68,6 +72,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.network.AudioOutputMode
@@ -75,7 +82,9 @@ import com.example.network.ConnectionStatus
 import com.example.network.IntercomRole
 import com.example.network.IntercomUiState
 import com.example.network.TalkMode
+import com.example.ui.components.AppVersionUpdatePill
 import com.example.ui.components.AudioRouteSelectorCard
+import com.example.ui.components.AutoUpdateDialogHost
 import com.example.ui.components.CockpitStatusHeader
 import com.example.ui.components.ConnectedRidersCard
 import com.example.ui.components.GiantVoiceControlButton
@@ -97,6 +106,7 @@ import com.example.ui.theme.RiderAmber
 import com.example.ui.theme.RiderAmberContainer
 import com.example.ui.theme.TextHighContrast
 import com.example.ui.theme.TextSecondary
+import com.example.update.UpdateState
 import kotlinx.coroutines.delay
 
 @Composable
@@ -105,7 +115,42 @@ fun IntercomScreen(
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val lifecycleOwner = LocalLifecycleOwner.current
     var pendingRoleAction by remember { mutableStateOf<IntercomRole?>(null) }
+
+    // Resume APK installation automatically when user returns from Unknown Sources settings
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.resumePendingUpdateInstallIfPermitted()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Show brief Snackbar feedback only for manual update checks (UpToDate / Offline / Error)
+    LaunchedEffect(updateState) {
+        when (val state = updateState) {
+            is UpdateState.UpToDate -> {
+                if (state.isManual) {
+                    snackbarHostState.showSnackbar("Sudah versi terbaru (v${state.currentVersion})")
+                    viewModel.dismissUpdateDialog()
+                }
+            }
+
+            is UpdateState.Error -> {
+                if (state.isManual) {
+                    snackbarHostState.showSnackbar(state.message)
+                    viewModel.dismissUpdateDialog()
+                }
+            }
+
+            else -> Unit
+        }
+    }
 
     val permissionController = rememberIntercomPermissionController(
         onAllCriticalGranted = {
@@ -135,7 +180,16 @@ fun IntercomScreen(
     Scaffold(
         modifier = modifier.fillMaxSize(),
         containerColor = CockpitVoid,
-        contentWindowInsets = WindowInsets.safeDrawing
+        contentWindowInsets = WindowInsets.safeDrawing,
+        snackbarHost = {
+            SnackbarHost(hostState = snackbarHostState) { data ->
+                Snackbar(
+                    snackbarData = data,
+                    containerColor = CockpitSurfaceElevated,
+                    contentColor = TextHighContrast
+                )
+            }
+        }
     ) { innerPadding ->
         BoxWithConstraints(
             modifier = Modifier
@@ -217,10 +271,30 @@ fun IntercomScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(8.dp))
+                // Version label + manual "Cek Update" button tucked cleanly at bottom-right corner
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    AppVersionUpdatePill(
+                        versionName = viewModel.appVersionName,
+                        isChecking = updateState is UpdateState.Checking,
+                        onCheckUpdate = viewModel::checkUpdateManually
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
             }
         }
     }
+
+    AutoUpdateDialogHost(
+        updateState = updateState,
+        onStartDownload = viewModel::startUpdateDownload,
+        onOpenUnknownSources = viewModel::openUnknownSourcesSettings,
+        onDismiss = viewModel::dismissUpdateDialog
+    )
 }
 
 private enum class CockpitStage {

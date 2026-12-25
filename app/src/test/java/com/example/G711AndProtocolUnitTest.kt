@@ -64,4 +64,13 @@ class G711AndProtocolUnitTest {
         assertEquals(2, parsed[2].senderId)
         assertTrue(parsed[2].isLocalUser)
     }
+
+    @Test
+    fun `semantic version comparison handles multi-digit segments and v prefix`() {
+        assertTrue(com.example.update.AppUpdater.isNewerVersion("v1.0.10", "1.0.9"))
+        assertTrue(com.example.update.AppUpdater.isNewerVersion("v1.1.0", "1.0.99"))
+        assertTrue(com.example.update.AppUpdater.isNewerVersion("2.0.0", "v1.9.9"))
+        assertEquals(false, com.example.update.AppUpdater.isNewerVersion("v1.0.9", "1.0.10"))
+        assertEquals(false, com.example.update.AppUpdater.isNewerVersion("v1.0.5", "1.0.5"))
+    }
 }

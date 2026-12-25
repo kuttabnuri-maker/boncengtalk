@@ -7,6 +7,7 @@ import android.os.BatteryManager
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.audio.AudioRouter
 import com.example.network.AudioOutputMode
 import com.example.network.IntercomUiState
@@ -14,16 +15,27 @@ import com.example.network.TalkMode
 import com.example.service.IntercomForegroundService
 import com.example.service.IntercomPreferences
 import com.example.service.IntercomServiceStateHolder
+import com.example.update.AppUpdater
+import com.example.update.ReleaseInfo
+import com.example.update.UpdateState
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 
 class IntercomViewModel(application: Application) : AndroidViewModel(application) {
 
     private val appContext = application.applicationContext
     private val preferences = IntercomPreferences(appContext)
     private val previewAudioRouter = AudioRouter(appContext)
+    private val appUpdater = AppUpdater(appContext)
+
+    private var downloadJob: Job? = null
+
+    val appVersionName: String = BuildConfig.VERSION_NAME
+    val updateState: StateFlow<UpdateState> = appUpdater.state
 
     val uiState: StateFlow<IntercomUiState> = combine(
         IntercomServiceStateHolder.state,
@@ -58,11 +70,43 @@ class IntercomViewModel(application: Application) : AndroidViewModel(application
                 )
             }
         }
+
+        // Silent background check once on startup (offline-safe, zero popups on failure)
+        viewModelScope.launch {
+            appUpdater.checkForUpdate(isManual = false)
+        }
     }
 
     override fun onCleared() {
         previewAudioRouter.stopMonitoring()
         super.onCleared()
+    }
+
+    fun checkUpdateManually() {
+        viewModelScope.launch {
+            appUpdater.checkForUpdate(isManual = true)
+        }
+    }
+
+    fun startUpdateDownload(release: ReleaseInfo) {
+        downloadJob?.cancel()
+        downloadJob = viewModelScope.launch {
+            appUpdater.downloadAndInstall(release)
+        }
+    }
+
+    fun openUnknownSourcesSettings() {
+        appUpdater.openUnknownSourcesSettings()
+    }
+
+    fun resumePendingUpdateInstallIfPermitted() {
+        appUpdater.resumePendingInstallIfPermitted()
+    }
+
+    fun dismissUpdateDialog() {
+        downloadJob?.cancel()
+        downloadJob = null
+        appUpdater.dismiss()
     }
 
     fun startAsHost() {
@@ -153,9 +197,6 @@ class IntercomViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    /**
-     * Updates Rider Name live and auto-saves immediately to SharedPreferences.
-     */
     fun updateRiderName(newName: String) {
         val limited = newName.take(24)
         IntercomServiceStateHolder.updateState { it.copy(localDeviceName = limited) }

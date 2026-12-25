@@ -55,4 +55,13 @@
     <!-- Rider Name -->
     <string name="rider_name_label">Nama Rider</string>
     <string name="rider_name_placeholder">Contoh: Budi - NMAX, Raka, dll</string>
+
+    <!-- Auto-Update -->
+    <string name="update_check_label">Cek Update</string>
+    <string name="update_later">Nanti</string>
+    <string name="update_download_now">Download &amp; Update</string>
+    <string name="update_downloading">Mengunduh APK…</string>
+    <string name="update_install_perm_title">Izinkan Instalasi Aplikasi</string>
+    <string name="update_install_perm_body">Agar BoncengTalk bisa langsung memasang pembaruan 1-klik, aktifkan izin \"Izinkan dari sumber ini\" di pengaturan Android lalu kembali ke aplikasi.</string>
+    <string name="update_open_unknown_sources">Buka Pengaturan</string>
 </resources>
