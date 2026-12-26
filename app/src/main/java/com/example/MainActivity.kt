@@ -7,6 +7,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.cockpit.CockpitViewModel
 import com.example.garage.GarageViewModel
 import com.example.ui.IntercomViewModel
 import com.example.ui.MainAppShell
@@ -23,9 +24,11 @@ class MainActivity : ComponentActivity() {
             BoncengTalkTheme {
                 val intercomViewModel: IntercomViewModel = viewModel()
                 val garageViewModel: GarageViewModel = viewModel()
+                val cockpitViewModel: CockpitViewModel = viewModel()
                 MainAppShell(
                     intercomViewModel = intercomViewModel,
-                    garageViewModel = garageViewModel
+                    garageViewModel = garageViewModel,
+                    cockpitViewModel = cockpitViewModel
                 )
             }
         }

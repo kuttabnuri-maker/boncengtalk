@@ -2,11 +2,14 @@ package com.example.update
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import android.util.Log
 import androidx.core.content.FileProvider
 import com.example.BuildConfig
+import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -205,6 +208,15 @@ class AppUpdater(private val context: Context) {
             return
         }
 
+        val compatIssue = checkApkCompatibility(apkFile)
+        if (compatIssue != null) {
+            _state.value = UpdateState.Error(
+                message = compatIssue,
+                isManual = true
+            )
+            return
+        }
+
         if (!appContext.packageManager.canRequestPackageInstalls()) {
             _state.value = UpdateState.NeedsInstallPermission(release = release, apkFile = apkFile)
             return
@@ -219,9 +231,98 @@ class AppUpdater(private val context: Context) {
         if (current is UpdateState.NeedsInstallPermission &&
             appContext.packageManager.canRequestPackageInstalls()
         ) {
-            launchSystemApkInstaller(current.apkFile)
-            _state.value = UpdateState.Idle
+            val compatIssue = checkApkCompatibility(current.apkFile)
+            if (compatIssue != null) {
+                _state.value = UpdateState.Error(
+                    message = compatIssue,
+                    isManual = true
+                )
+            } else {
+                launchSystemApkInstaller(current.apkFile)
+                _state.value = UpdateState.Idle
+            }
         }
+    }
+
+    private fun checkApkCompatibility(apkFile: File): String? {
+        return runCatching {
+            val pm = appContext.packageManager
+            val archiveFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                PackageManager.GET_SIGNING_CERTIFICATES
+            } else {
+                @Suppress("DEPRECATION")
+                PackageManager.GET_SIGNATURES
+            }
+
+            val archiveInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageArchiveInfo(
+                    apkFile.absolutePath,
+                    PackageManager.PackageInfoFlags.of(archiveFlags.toLong())
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageArchiveInfo(apkFile.absolutePath, archiveFlags)
+            } ?: return "File APK update rusak atau tidak terbaca. Silakan unduh ulang."
+
+            if (archiveInfo.packageName != appContext.packageName) {
+                return "Paket APK (${archiveInfo.packageName}) tidak sesuai dengan BoncengTalk."
+            }
+
+            val installedInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(
+                    appContext.packageName,
+                    PackageManager.PackageInfoFlags.of(archiveFlags.toLong())
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(appContext.packageName, archiveFlags)
+            }
+
+            val archiveVersionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                archiveInfo.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                archiveInfo.versionCode.toLong()
+            }
+            val installedVersionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                installedInfo.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                installedInfo.versionCode.toLong()
+            }
+            if (archiveVersionCode < installedVersionCode) {
+                return "Versi APK update (code $archiveVersionCode) lebih rendah dari aplikasi terpasang (code $installedVersionCode). Android menolak downgrade."
+            }
+
+            val archiveSig = extractFirstSignatureSha256(archiveInfo)
+            val installedSig = extractFirstSignatureSha256(installedInfo)
+            if (archiveSig != null && installedSig != null && archiveSig != installedSig) {
+                Log.w(TAG, "APK signature mismatch: installed=$installedSig archive=$archiveSig")
+                return "Tanda tangan APK berbeda dengan aplikasi yang terpasang (installed ${installedSig.take(8)}… vs update ${archiveSig.take(8)}…). Uninstall versi lama sekali saja lalu pasang APK rilis terbaru agar update berikutnya mulus."
+            }
+            null
+        }.getOrElse { err ->
+            Log.d(TAG, "Could not pre-check APK compatibility: ${err.message}")
+            null
+        }
+    }
+
+    private fun extractFirstSignatureSha256(pkgInfo: android.content.pm.PackageInfo): String? {
+        val sigBytes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val signingInfo = pkgInfo.signingInfo ?: return null
+            val sigs = if (signingInfo.hasMultipleSigners()) {
+                signingInfo.apkContentsSigners
+            } else {
+                signingInfo.signingCertificateHistory
+            }
+            sigs?.firstOrNull()?.toByteArray()
+        } else {
+            @Suppress("DEPRECATION")
+            pkgInfo.signatures?.firstOrNull()?.toByteArray()
+        } ?: return null
+
+        val digest = MessageDigest.getInstance("SHA-256").digest(sigBytes)
+        return digest.joinToString("") { "%02X".format(it) }
     }
 
     fun openUnknownSourcesSettings() {

@@ -1,6 +1,8 @@
 package com.example.network
 
 import android.os.Build
+import com.example.cockpit.RiderLocation
+import org.json.JSONObject
 
 enum class IntercomRole {
     NONE,
@@ -87,7 +89,8 @@ data class IntercomUiState(
     val connectedSinceMs: Long? = null,
     val reconnectAttempt: Int = 0,
     val statusMessage: String? = null,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val remoteRiderLocations: Map<String, RiderLocation> = emptyMap()
 ) {
     val remoteRiders: List<RiderInfo>
         get() = connectedRiders.filter { !it.isLocalUser }
@@ -120,10 +123,14 @@ data class IntercomUiState(
  * Roster sync packet layout:
  *   Byte 0: PACKET_TYPE_ROSTER (0x02)
  *   Bytes 1..N: UTF-8 lines formatted as "<senderId>|<isHost 1/0>|<displayName>"
+ * GPS telemetry packet layout:
+ *   Byte 0: PACKET_TYPE_GPS (0x03)
+ *   Bytes 1..N: UTF-8 JSON {"id","name","lat","lng","spd","hdg","alt","sos","ts"}
  */
 object IntercomPacketProtocol {
     const val PACKET_TYPE_AUDIO: Byte = 0x01
     const val PACKET_TYPE_ROSTER: Byte = 0x02
+    const val PACKET_TYPE_GPS: Byte = 0x03
     const val AUDIO_HEADER_SIZE = 2
     const val HOST_SENDER_ID = 0
 
@@ -132,6 +139,9 @@ object IntercomPacketProtocol {
 
     fun isRosterPacket(bytes: ByteArray): Boolean =
         bytes.size > 1 && bytes[0] == PACKET_TYPE_ROSTER
+
+    fun isGpsPacket(bytes: ByteArray): Boolean =
+        bytes.size > 1 && bytes[0] == PACKET_TYPE_GPS
 
     fun readSenderId(bytes: ByteArray): Int =
         if (bytes.size >= AUDIO_HEADER_SIZE) bytes[1].toInt() and 0xFF else 0
@@ -187,6 +197,49 @@ object IntercomPacketProtocol {
                 )
             }
             .toList()
+    }
+
+    fun buildGpsPacket(location: RiderLocation): ByteArray {
+        val json = JSONObject().apply {
+            put("id", location.id)
+            put("name", location.name)
+            put("lat", location.lat)
+            put("lng", location.lng)
+            put("spd", location.speedKmh.toDouble())
+            put("hdg", location.headingDeg.toDouble())
+            put("alt", location.altitudeM)
+            put("sos", location.isSos)
+            put("ts", location.lastUpdatedMs)
+        }
+        val body = json.toString().toByteArray(Charsets.UTF_8)
+        val packet = ByteArray(1 + body.size)
+        packet[0] = PACKET_TYPE_GPS
+        System.arraycopy(body, 0, packet, 1, body.size)
+        return packet
+    }
+
+    fun parseGpsPacket(bytes: ByteArray): RiderLocation? {
+        if (!isGpsPacket(bytes)) return null
+        return runCatching {
+            val raw = String(bytes, 1, bytes.size - 1, Charsets.UTF_8)
+            val obj = JSONObject(raw)
+            val id = obj.optString("id").trim()
+            if (id.isEmpty()) return null
+            val lat = obj.optDouble("lat", Double.NaN)
+            val lng = obj.optDouble("lng", Double.NaN)
+            if (lat.isNaN() || lng.isNaN()) return null
+            RiderLocation(
+                id = id,
+                name = obj.optString("name").ifBlank { "Rider" },
+                lat = lat,
+                lng = lng,
+                speedKmh = obj.optDouble("spd", 0.0).toFloat(),
+                headingDeg = obj.optDouble("hdg", 0.0).toFloat(),
+                altitudeM = obj.optDouble("alt", 0.0),
+                isSos = obj.optBoolean("sos", false),
+                lastUpdatedMs = obj.optLong("ts", System.currentTimeMillis())
+            )
+        }.getOrNull()
     }
 }
 

@@ -135,6 +135,21 @@ class GarageRepository(context: Context) {
         }
     }
 
+    suspend fun addTripDistanceKm(vehicleId: String, addedKm: Int) {
+        if (addedKm <= 0) return
+        mutateAndPersist { current ->
+            current.copy(
+                vehicles = current.vehicles.map { vehicle ->
+                    if (vehicle.id == vehicleId) {
+                        vehicle.copy(odometerKm = (vehicle.odometerKm + addedKm).coerceAtLeast(0))
+                    } else {
+                        vehicle
+                    }
+                }
+            )
+        }
+    }
+
     suspend fun addServiceRecord(
         vehicleId: String,
         dateMillis: Long,

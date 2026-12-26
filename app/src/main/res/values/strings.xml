@@ -92,4 +92,22 @@
     <!-- Setelan -->
     <string name="settings_title">Setelan</string>
     <string name="settings_app_version_title">Versi Aplikasi &amp; Pembaruan</string>
+
+    <!-- Kokpit & Radar GPS (Fase 3) -->
+    <string name="cockpit_gps_searching">Mencari GPS…</string>
+    <string name="cockpit_record_start">MULAI REKAM</string>
+    <string name="cockpit_record_pause">JEDA</string>
+    <string name="cockpit_record_resume">LANJUT</string>
+    <string name="cockpit_record_finish">SELESAI &amp; RECAP</string>
+    <string name="cockpit_history_studio">RIWAYAT &amp; STUDIO</string>
+    <string name="cockpit_open_maps">Buka di Maps</string>
+    <string name="cockpit_history_title">Riwayat Perjalanan</string>
+    <string name="cockpit_history_empty">Belum ada perjalanan tersimpan. Tekan Mulai Rekam di tab Kokpit saat berkendara.</string>
+
+    <!-- Studio Kartu Rute -->
+    <string name="studio_title">Studio Kartu Rute</string>
+    <string name="studio_mode_poster">Poster Story</string>
+    <string name="studio_mode_sticker">Stiker Transparan</string>
+    <string name="studio_save_gallery">SIMPAN KE GALERI</string>
+    <string name="studio_share_png">BAGIKAN PNG</string>
 </resources>

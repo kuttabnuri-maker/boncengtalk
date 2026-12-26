@@ -31,6 +31,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import com.example.cockpit.RiderLocation
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -44,7 +45,8 @@ data class NetworkSnapshot(
     val reconnectAttempt: Int = 0,
     val connectedSinceMs: Long? = null,
     val statusMessage: String? = null,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val remoteRiderLocations: Map<String, RiderLocation> = emptyMap()
 )
 
 /**
@@ -74,6 +76,7 @@ class NearbyIntercomManager(
         private const val MAX_STARTUP_RETRIES = 2
         private const val MAX_REMOTE_RIDERS = 6
         private const val STATUS_MISSING_PERMISSION = 8034
+        private const val GPS_SEND_INTERVAL_MS = 2_000L
     }
 
     private val appContext = context.applicationContext
@@ -97,6 +100,14 @@ class NearbyIntercomManager(
     @Volatile
     private var memberLocalSenderId: Int = 1
 
+    // GPS telemetry locations map (key = canonical riderId)
+    private val remoteLocationsMap = ConcurrentHashMap<String, RiderLocation>()
+    private val endpointToRiderLocationKey = ConcurrentHashMap<String, String>()
+    @Volatile
+    private var lastGpsSentMs: Long = 0L
+    @Volatile
+    private var lastGpsSosState: Boolean = false
+
     private val shouldAutoReconnect = AtomicBoolean(false)
     private val isAdvertisingActive = AtomicBoolean(false)
     private var hasConnectedOnceInSession = false
@@ -113,6 +124,7 @@ class NearbyIntercomManager(
             when {
                 IntercomPacketProtocol.isAudioPacket(bytes) -> handleIncomingAudioBytes(endpointId, bytes)
                 IntercomPacketProtocol.isRosterPacket(bytes) -> handleIncomingRosterBytes(bytes)
+                IntercomPacketProtocol.isGpsPacket(bytes) -> handleIncomingGpsBytes(endpointId, bytes)
             }
         }
 
@@ -322,6 +334,71 @@ class NearbyIntercomManager(
         }
     }
 
+    /**
+     * Broadcasts a compact 0x03 GPS telemetry JSON packet throttled to at most once every 2s
+     * (or immediately when [location.isSos] changes) so low-latency 0x01 audio stays unaffected.
+     */
+    fun sendGpsTelemetry(location: RiderLocation) {
+        val nowMs = System.currentTimeMillis()
+        val sosChanged = location.isSos != lastGpsSosState
+        if (!sosChanged && (nowMs - lastGpsSentMs) < GPS_SEND_INTERVAL_MS) {
+            return
+        }
+
+        val hasTargets = when (activeRole) {
+            IntercomRole.HOST_ROAD_CAPTAIN -> hostConnectedRiders.isNotEmpty()
+            IntercomRole.MEMBER_RIDER -> connectedHostEndpointId != null
+            IntercomRole.NONE -> false
+        }
+        if (!hasTargets) return
+
+        val canonicalId = when (activeRole) {
+            IntercomRole.HOST_ROAD_CAPTAIN -> "rider_${IntercomPacketProtocol.HOST_SENDER_ID}"
+            IntercomRole.MEMBER_RIDER -> "rider_$memberLocalSenderId"
+            IntercomRole.NONE -> return
+        }
+        val stampedLocation = location.copy(
+            id = canonicalId,
+            name = activeLocalName,
+            lastUpdatedMs = nowMs
+        )
+        val packet = IntercomPacketProtocol.buildGpsPacket(stampedLocation)
+
+        lastGpsSentMs = nowMs
+        lastGpsSosState = location.isSos
+
+        when (activeRole) {
+            IntercomRole.HOST_ROAD_CAPTAIN -> {
+                val targets = hostConnectedRiders.keys.toList()
+                if (targets.isNotEmpty()) {
+                    connectionsClient.sendPayload(targets, Payload.fromBytes(packet))
+                }
+            }
+
+            IntercomRole.MEMBER_RIDER -> {
+                val hostId = connectedHostEndpointId ?: return
+                connectionsClient.sendPayload(hostId, Payload.fromBytes(packet))
+            }
+
+            IntercomRole.NONE -> Unit
+        }
+    }
+
+    fun pruneExpiredLocations(nowMs: Long = System.currentTimeMillis()) {
+        val iterator = remoteLocationsMap.entries.iterator()
+        var removedAny = false
+        while (iterator.hasNext()) {
+            val entry = iterator.next()
+            if (entry.value.isExpired(nowMs)) {
+                iterator.remove()
+                removedAny = true
+            }
+        }
+        if (removedAny) {
+            publishRemoteLocations()
+        }
+    }
+
     fun disconnect(userInitiated: Boolean = true) {
         if (userInitiated) {
             shouldAutoReconnect.set(false)
@@ -357,6 +434,12 @@ class NearbyIntercomManager(
     private fun onHostRiderDisconnected(endpointId: String) {
         val removed = hostConnectedRiders.remove(endpointId) ?: return
         Log.w(TAG, "Rider left group: ${removed.displayName} (senderId=${removed.senderId})")
+        val locKey = endpointToRiderLocationKey.remove(endpointId)
+        if (locKey != null) {
+            remoteLocationsMap.remove(locKey)
+        }
+        remoteLocationsMap.remove("rider_${removed.senderId}")
+        publishRemoteLocations()
         onRemoteRiderRemoved(removed.senderId)
 
         if (!shouldAutoReconnect.get()) return
@@ -479,6 +562,44 @@ class NearbyIntercomManager(
                     if (rider.isHost) rider.copy(signalQuality = currentHostSignal) else rider
                 }
             )
+        }
+    }
+
+    private fun handleIncomingGpsBytes(senderEndpointId: String, bytes: ByteArray) {
+        val parsed = IntercomPacketProtocol.parseGpsPacket(bytes) ?: return
+        val nowMs = System.currentTimeMillis()
+
+        if (activeRole == IntercomRole.HOST_ROAD_CAPTAIN) {
+            val senderInfo = hostConnectedRiders[senderEndpointId] ?: return
+            val canonicalId = "rider_${senderInfo.senderId}"
+            val stamped = parsed.copy(
+                id = canonicalId,
+                name = senderInfo.displayName.ifBlank { parsed.name },
+                lastUpdatedMs = nowMs
+            )
+            endpointToRiderLocationKey[senderEndpointId] = canonicalId
+            remoteLocationsMap[canonicalId] = stamped
+            pruneExpiredLocations(nowMs)
+            publishRemoteLocations()
+
+            // Smart Relay: forward 0x03 GPS packet to all OTHER connected riders (exclude original sender)
+            val relayTargets = hostConnectedRiders.keys.filter { it != senderEndpointId }
+            if (relayTargets.isNotEmpty()) {
+                val relayedPacket = IntercomPacketProtocol.buildGpsPacket(stamped)
+                connectionsClient.sendPayload(relayTargets, Payload.fromBytes(relayedPacket))
+            }
+        } else if (activeRole == IntercomRole.MEMBER_RIDER) {
+            val localCanonicalId = "rider_$memberLocalSenderId"
+            if (parsed.id == localCanonicalId) return
+            remoteLocationsMap[parsed.id] = parsed.copy(lastUpdatedMs = nowMs)
+            pruneExpiredLocations(nowMs)
+            publishRemoteLocations()
+        }
+    }
+
+    private fun publishRemoteLocations() {
+        _networkState.update { current ->
+            current.copy(remoteRiderLocations = remoteLocationsMap.toMap())
         }
     }
 
@@ -737,6 +858,10 @@ class NearbyIntercomManager(
         val previousSenderIds = hostConnectedRiders.values.map { it.senderId }
         hostConnectedRiders.clear()
         pendingEndpointNames.clear()
+        remoteLocationsMap.clear()
+        endpointToRiderLocationKey.clear()
+        lastGpsSentMs = 0L
+        lastGpsSosState = false
         connectedHostEndpointId = null
 
         runCatching {

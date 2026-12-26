@@ -81,6 +81,14 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun addTripDistanceKm(vehicleId: String, addedKm: Int, vehicleName: String) {
+        if (addedKm <= 0) return
+        viewModelScope.launch {
+            repository.addTripDistanceKm(vehicleId, addedKm)
+            _statusMessage.value = "+$addedKm km ditambahkan ke Odometer $vehicleName"
+        }
+    }
+
     fun addServiceRecord(
         vehicleId: String,
         dateMillis: Long,

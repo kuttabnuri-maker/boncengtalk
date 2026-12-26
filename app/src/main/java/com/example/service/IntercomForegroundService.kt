@@ -25,6 +25,8 @@ import com.example.MainActivity
 import com.example.R
 import com.example.audio.AudioRouter
 import com.example.audio.AudioStreamEngine
+import com.example.cockpit.RideTrackerEngine
+import com.example.cockpit.RiderLocation
 import com.example.network.AudioOutputMode
 import com.example.network.ConnectionStatus
 import com.example.network.IntercomRole
@@ -36,11 +38,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
@@ -118,6 +122,7 @@ class IntercomForegroundService : Service() {
     private lateinit var audioEngine: AudioStreamEngine
     private lateinit var nearbyManager: NearbyIntercomManager
     private lateinit var notificationManager: NotificationManager
+    private lateinit var rideTracker: RideTrackerEngine
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var isBatteryReceiverRegistered = false
@@ -140,11 +145,13 @@ class IntercomForegroundService : Service() {
 
         audioRouter = AudioRouter(this)
         audioEngine = AudioStreamEngine()
+        rideTracker = RideTrackerEngine.getInstance(this)
         nearbyManager = NearbyIntercomManager(
             context = this,
             onAudioChannelActiveChanged = { isActive, localSenderId ->
                 audioEngine.setLocalSenderId(localSenderId)
                 if (isActive) {
+                    rideTracker.startLocationUpdates()
                     audioRouter.activateCommunicationSession()
                     audioEngine.startPlayback()
                     audioEngine.startCapture(
@@ -251,7 +258,8 @@ class IntercomForegroundService : Service() {
                 speakingSenderIds = emptySet(),
                 connectedSinceMs = null,
                 reconnectAttempt = 0,
-                statusMessage = null
+                statusMessage = null,
+                remoteRiderLocations = emptyMap()
             )
         }
         super.onDestroy()
@@ -343,7 +351,8 @@ class IntercomForegroundService : Service() {
                 connectedSinceMs = null,
                 reconnectAttempt = 0,
                 statusMessage = null,
-                errorMessage = errorMessage
+                errorMessage = errorMessage,
+                remoteRiderLocations = emptyMap()
             )
         }
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
@@ -381,7 +390,8 @@ class IntercomForegroundService : Service() {
                     audioRoute = route,
                     dspStatus = dsp,
                     speakingSenderIds = speakingIds,
-                    isTransmitting = localTx
+                    isTransmitting = localTx,
+                    remoteRiderLocations = network.remoteRiderLocations
                 )
             }.collect { updated ->
                 IntercomServiceStateHolder.updateState { updated }
@@ -394,6 +404,35 @@ class IntercomForegroundService : Service() {
                 IntercomServiceStateHolder.updateState { current ->
                     current.copy(micLevel = level)
                 }
+            }
+        }
+
+        // Background GPS telemetry emitter (2s throttle inside NearbyIntercomManager) + stale pruning
+        serviceScope.launch {
+            while (isActive) {
+                val netState = nearbyManager.networkState.value
+                if (netState.status == ConnectionStatus.CONNECTED) {
+                    val gps = rideTracker.state.value
+                    val lat = gps.lat
+                    val lng = gps.lng
+                    if (lat != null && lng != null) {
+                        nearbyManager.sendGpsTelemetry(
+                            RiderLocation(
+                                id = "rider_${netState.localSenderId}",
+                                name = IntercomServiceStateHolder.state.value.localDeviceName,
+                                lat = lat,
+                                lng = lng,
+                                speedKmh = gps.speedKmh,
+                                headingDeg = gps.headingDeg,
+                                altitudeM = gps.altitudeM,
+                                isSos = false,
+                                lastUpdatedMs = System.currentTimeMillis()
+                            )
+                        )
+                    }
+                    nearbyManager.pruneExpiredLocations()
+                }
+                delay(2_000L)
             }
         }
     }
@@ -415,6 +454,16 @@ class IntercomForegroundService : Service() {
     }
 
     private fun resolveForegroundServiceType(): Int {
+        val hasFineLocation = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        val hasCoarseLocation = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        val hasAnyLocation = hasFineLocation || hasCoarseLocation
+
         return when {
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> {
                 val hasBtConnect = ContextCompat.checkSelfPermission(
@@ -422,16 +471,22 @@ class IntercomForegroundService : Service() {
                     Manifest.permission.BLUETOOTH_CONNECT
                 ) == PackageManager.PERMISSION_GRANTED
 
+                var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
                 if (hasBtConnect) {
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-                } else {
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                    types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
                 }
+                if (hasAnyLocation) {
+                    types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+                }
+                types
             }
 
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                if (hasAnyLocation) {
+                    types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+                }
+                types
             }
 
             else -> 0

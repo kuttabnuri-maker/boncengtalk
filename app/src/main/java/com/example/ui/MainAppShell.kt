@@ -54,8 +54,12 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.cockpit.CockpitScreen
+import com.example.cockpit.CockpitViewModel
+import com.example.cockpit.RideSession
 import com.example.garage.GarageScreen
 import com.example.garage.GarageViewModel
+import com.example.recap.RouteCardStudioScreen
 import com.example.ui.components.AutoUpdateDialogHost
 import com.example.ui.theme.CockpitSurface
 import com.example.ui.theme.CockpitSurfaceBorder
@@ -103,6 +107,7 @@ enum class AppTab(
 fun MainAppShell(
     intercomViewModel: IntercomViewModel,
     garageViewModel: GarageViewModel,
+    cockpitViewModel: CockpitViewModel,
     modifier: Modifier = Modifier
 ) {
     val intercomState by intercomViewModel.uiState.collectAsStateWithLifecycle()
@@ -110,12 +115,13 @@ fun MainAppShell(
     val garageState by garageViewModel.garageState.collectAsStateWithLifecycle()
 
     var selectedTab by rememberSaveable { mutableStateOf(AppTab.KONVOI) }
+    var studioRide by remember { mutableStateOf<RideSession?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
 
     // Return to Konvoi tab when pressing system Back from secondary tabs
-    BackHandler(enabled = selectedTab != AppTab.KONVOI) {
+    BackHandler(enabled = studioRide == null && selectedTab != AppTab.KONVOI) {
         selectedTab = AppTab.KONVOI
     }
 
@@ -165,11 +171,12 @@ fun MainAppShell(
             }
         },
         bottomBar = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(CockpitSurface)
-            ) {
+            if (studioRide == null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(CockpitSurface)
+                ) {
                 HorizontalDivider(
                     thickness = 1.dp,
                     color = CockpitSurfaceBorder
@@ -213,6 +220,7 @@ fun MainAppShell(
                     }
                 }
             }
+            }
         }
     ) { innerPadding ->
         Box(
@@ -230,42 +238,64 @@ fun MainAppShell(
                 .padding(innerPadding)
                 .imePadding()
         ) {
-            AnimatedContent(
-                targetState = selectedTab,
-                transitionSpec = { fadeIn() togetherWith fadeOut() },
-                label = "main_tab_content"
-            ) { tab ->
-                when (tab) {
-                    AppTab.KONVOI -> IntercomScreen(
-                        viewModel = intercomViewModel,
-                        onOpenSettings = { selectedTab = AppTab.SETELAN }
-                    )
-
-                    AppTab.KOKPIT -> CockpitPlaceholderScreen(
-                        activeVehicle = garageState.activeVehicle,
-                        intercomState = intercomState,
-                        onOpenGarage = { selectedTab = AppTab.GARASI },
-                        onOpenConvoy = { selectedTab = AppTab.KONVOI }
-                    )
-
-                    AppTab.GARASI -> GarageScreen(
-                        viewModel = garageViewModel,
-                        onShowMessage = { msg ->
-                            scope.launch {
-                                snackbarHostState.showSnackbar(msg)
-                            }
+            val activeStudioRide = studioRide
+            if (activeStudioRide != null) {
+                RouteCardStudioScreen(
+                    ride = activeStudioRide,
+                    riderName = intercomState.localDeviceName,
+                    onShowMessage = { msg ->
+                        scope.launch {
+                            snackbarHostState.showSnackbar(msg)
                         }
-                    )
+                    },
+                    onBack = { studioRide = null }
+                )
+            } else {
+                AnimatedContent(
+                    targetState = selectedTab,
+                    transitionSpec = { fadeIn() togetherWith fadeOut() },
+                    label = "main_tab_content"
+                ) { tab ->
+                    when (tab) {
+                        AppTab.KONVOI -> IntercomScreen(
+                            viewModel = intercomViewModel,
+                            onOpenSettings = { selectedTab = AppTab.SETELAN }
+                        )
 
-                    AppTab.SETELAN -> SettingsScreen(
-                        uiState = intercomState,
-                        appVersionName = intercomViewModel.appVersionName,
-                        updateState = updateState,
-                        onRiderNameChange = intercomViewModel::updateRiderName,
-                        onSelectAudioOutput = intercomViewModel::selectAudioOutput,
-                        onVoxThresholdChange = intercomViewModel::setVoxThreshold,
-                        onCheckUpdateManually = intercomViewModel::checkUpdateManually
-                    )
+                        AppTab.KOKPIT -> CockpitScreen(
+                            cockpitViewModel = cockpitViewModel,
+                            activeVehicle = garageState.activeVehicle,
+                            intercomState = intercomState,
+                            onToggleMute = intercomViewModel::toggleMute,
+                            onAddDistanceToOdometer = garageViewModel::addTripDistanceKm,
+                            onOpenRideInStudio = { ride -> studioRide = ride },
+                            onShowMessage = { msg ->
+                                scope.launch {
+                                    snackbarHostState.showSnackbar(msg)
+                                }
+                            },
+                            onOpenGarage = { selectedTab = AppTab.GARASI }
+                        )
+
+                        AppTab.GARASI -> GarageScreen(
+                            viewModel = garageViewModel,
+                            onShowMessage = { msg ->
+                                scope.launch {
+                                    snackbarHostState.showSnackbar(msg)
+                                }
+                            }
+                        )
+
+                        AppTab.SETELAN -> SettingsScreen(
+                            uiState = intercomState,
+                            appVersionName = intercomViewModel.appVersionName,
+                            updateState = updateState,
+                            onRiderNameChange = intercomViewModel::updateRiderName,
+                            onSelectAudioOutput = intercomViewModel::selectAudioOutput,
+                            onVoxThresholdChange = intercomViewModel::setVoxThreshold,
+                            onCheckUpdateManually = intercomViewModel::checkUpdateManually
+                        )
+                    }
                 }
             }
         }
