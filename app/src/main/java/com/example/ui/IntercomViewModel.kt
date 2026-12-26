@@ -10,7 +10,9 @@ import androidx.lifecycle.viewModelScope
 import com.example.BuildConfig
 import com.example.audio.AudioRouter
 import com.example.network.AudioOutputMode
+import com.example.network.IntercomPacketProtocol
 import com.example.network.IntercomUiState
+import com.example.network.QuickSignalCode
 import com.example.network.TalkMode
 import com.example.service.IntercomForegroundService
 import com.example.service.IntercomPreferences
@@ -66,7 +68,9 @@ class IntercomViewModel(application: Application) : AndroidViewModel(application
                     localDeviceName = saved.riderName,
                     voxThreshold = saved.voxThreshold,
                     talkMode = saved.talkMode,
-                    audioRoute = previewAudioRouter.routeState.value
+                    audioRoute = previewAudioRouter.routeState.value,
+                    rogerBeepEnabled = saved.rogerBeepEnabled,
+                    volumeDownPttEnabled = saved.volumeDownPttEnabled
                 )
             }
         }
@@ -109,17 +113,35 @@ class IntercomViewModel(application: Application) : AndroidViewModel(application
         appUpdater.dismiss()
     }
 
-    fun startAsHost() {
+    fun updateRoomPin(rawPin: String) {
+        val clean = IntercomPacketProtocol.sanitizePin(rawPin)
+        IntercomServiceStateHolder.updateState { it.copy(roomPin = clean) }
+    }
+
+    fun regenerateRoomPin() {
+        val nextPin = IntercomPacketProtocol.generateRandomRoomPin()
+        IntercomServiceStateHolder.updateState { it.copy(roomPin = nextPin) }
+    }
+
+    fun startAsHost(roomPin: String = uiState.value.roomPin) {
         val riderName = uiState.value.localDeviceName
+        val cleanPin = IntercomPacketProtocol.sanitizePin(roomPin)
+            .takeIf { IntercomPacketProtocol.isValidPin(it) }
+            ?: IntercomPacketProtocol.generateRandomRoomPin()
         preferences.saveRiderName(riderName)
-        val intent = IntercomForegroundService.createStartHostIntent(appContext, riderName)
+        IntercomServiceStateHolder.updateState { it.copy(roomPin = cleanPin) }
+        val intent = IntercomForegroundService.createStartHostIntent(appContext, riderName, cleanPin)
         ContextCompat.startForegroundService(appContext, intent)
     }
 
-    fun startAsMember() {
+    fun startAsMember(roomPin: String = uiState.value.roomPin) {
         val riderName = uiState.value.localDeviceName
+        val cleanPin = IntercomPacketProtocol.sanitizePin(roomPin)
+            .takeIf { IntercomPacketProtocol.isValidPin(it) }
+            ?: uiState.value.roomPin
         preferences.saveRiderName(riderName)
-        val intent = IntercomForegroundService.createStartMemberIntent(appContext, riderName)
+        IntercomServiceStateHolder.updateState { it.copy(roomPin = cleanPin) }
+        val intent = IntercomForegroundService.createStartMemberIntent(appContext, riderName, cleanPin)
         ContextCompat.startForegroundService(appContext, intent)
     }
 
@@ -165,6 +187,67 @@ class IntercomViewModel(application: Application) : AndroidViewModel(application
             }
             appContext.startService(intent)
         }
+    }
+
+    fun togglePttLatch() {
+        setPttPressed(!uiState.value.isPttPressed)
+    }
+
+    fun setRogerBeepEnabled(enabled: Boolean) {
+        IntercomServiceStateHolder.updateState { it.copy(rogerBeepEnabled = enabled) }
+        preferences.saveRogerBeepEnabled(enabled)
+        if (IntercomServiceStateHolder.state.value.isSessionActive) {
+            val intent = Intent(appContext, IntercomForegroundService::class.java).apply {
+                action = IntercomForegroundService.ACTION_SET_ROGER_BEEP
+                putExtra(IntercomForegroundService.EXTRA_ROGER_BEEP, enabled)
+            }
+            appContext.startService(intent)
+        }
+    }
+
+    fun setVolumeDownPttEnabled(enabled: Boolean) {
+        IntercomServiceStateHolder.updateState { it.copy(volumeDownPttEnabled = enabled) }
+        preferences.saveVolumeDownPttEnabled(enabled)
+    }
+
+    fun shouldInterceptVolumeDownPtt(): Boolean {
+        val state = IntercomServiceStateHolder.state.value
+        return state.volumeDownPttEnabled && state.isConnected
+    }
+
+    fun sendQuickSignal(code: QuickSignalCode) {
+        if (!IntercomServiceStateHolder.state.value.isConnected) return
+        val intent = Intent(appContext, IntercomForegroundService::class.java).apply {
+            action = IntercomForegroundService.ACTION_SEND_SIGNAL
+            putExtra(IntercomForegroundService.EXTRA_SIGNAL_CODE, code.name)
+        }
+        appContext.startService(intent)
+    }
+
+    fun triggerSos() {
+        if (!IntercomServiceStateHolder.state.value.isConnected) return
+        val intent = Intent(appContext, IntercomForegroundService::class.java).apply {
+            action = IntercomForegroundService.ACTION_TRIGGER_SOS
+        }
+        appContext.startService(intent)
+    }
+
+    fun cancelSos() {
+        IntercomServiceStateHolder.updateState { it.copy(isLocalSosActive = false) }
+        if (IntercomServiceStateHolder.state.value.isSessionActive) {
+            val intent = Intent(appContext, IntercomForegroundService::class.java).apply {
+                action = IntercomForegroundService.ACTION_CANCEL_SOS
+            }
+            appContext.startService(intent)
+        }
+    }
+
+    fun dismissSignalBanner() {
+        IntercomServiceStateHolder.updateState { it.copy(activeSignalBanner = null) }
+    }
+
+    fun dismissSosAlert() {
+        IntercomServiceStateHolder.updateState { it.copy(activeSosAlert = null) }
     }
 
     fun setVoxThreshold(threshold: Float) {

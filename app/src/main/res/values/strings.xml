@@ -15,8 +15,11 @@
     <string name="action_ptt_talking">SEDANG BERBICARA</string>
 
     <!-- Talk Modes -->
-    <string name="talk_mode_vox">Always-On (VOX)</string>
-    <string name="talk_mode_ptt">Push-to-Talk</string>
+    <string name="talk_mode_vox">VOX Otomatis</string>
+    <string name="talk_mode_ptt">PTT Tahan</string>
+    <string name="talk_mode_ptt_toggle">PTT 1x Ketuk</string>
+    <string name="action_ptt_toggle_idle">KETUK UNTUK BICARA</string>
+    <string name="action_ptt_toggle_talking">KETUK UNTUK BERHENTI</string>
 
     <!-- Audio Output Modes -->
     <string name="audio_output_title">Output Audio</string>
@@ -76,8 +79,8 @@
     <string name="garage_add_button">+ TAMBAH</string>
     <string name="garage_empty_title">Garasi Masih Kosong</string>
     <string name="garage_empty_subtitle">Tambahkan motor, mobil, atau kendaraan listrik Anda untuk memantau jadwal ganti oli, servis berkala, pajak STNK, dan buku servis offline.</string>
-    <string name="garage_add_first">+ Tambah Kendaraan Pertama</string>
-    <string name="garage_add_another">+ Tambah Kendaraan Lain</string>
+    <string name="garage_add_first">Tambah Kendaraan Pertama</string>
+    <string name="garage_add_another">Tambah Kendaraan Lain</string>
     <string name="garage_tab_maintenance">PERAWATAN</string>
     <string name="garage_tab_service_book">BUKU SERVIS</string>
     <string name="garage_tab_list">GARASI</string>
@@ -110,4 +113,31 @@
     <string name="studio_mode_sticker">Stiker Transparan</string>
     <string name="studio_save_gallery">SIMPAN KE GALERI</string>
     <string name="studio_share_png">BAGIKAN PNG</string>
+
+    <!-- Konvoi Pro: PIN & QR -->
+    <string name="pin_show_qr_button">Tampilkan QR &amp; PIN</string>
+    <string name="pin_dialog_host_title">PIN &amp; QR Room Konvoi</string>
+    <string name="pin_dialog_member_title">Gabung Grup Konvoi</string>
+    <string name="pin_input_label">PIN Room 4 Digit</string>
+    <string name="pin_join_button">Gabung</string>
+    <string name="pin_scan_qr_button">Scan QR Konvoi</string>
+
+    <!-- Konvoi Pro: Setelan Audio & Stabilitas -->
+    <string name="settings_roger_beep_title">Nada Konfirmasi (Roger Beep)</string>
+    <string name="settings_roger_beep_desc">Bunyi bip halus saat mulai &amp; selesai bicara di headset/helm.</string>
+    <string name="settings_volume_ptt_title">PTT Pakai Tombol Volume Bawah</string>
+    <string name="settings_volume_ptt_desc">Tekan tombol Volume Bawah di HP untuk bicara saat konvoi aktif.</string>
+    <string name="settings_battery_title">Stabilitas Latar Belakang</string>
+    <string name="settings_battery_desc">Matikan pembatasan baterai agar interkom &amp; GPS tidak terputus saat layar mati.</string>
+    <string name="settings_battery_button">Atur Baterai Tanpa Batas</string>
+
+    <!-- Konvoi Pro: Sinyal Cepat & SOS -->
+    <string name="signals_title">Sinyal Cepat ke Helm</string>
+    <string name="signal_hazard">Bahaya di Depan</string>
+    <string name="signal_pitstop">Butuh Pitstop</string>
+    <string name="signal_fuel">Cari SPBU</string>
+    <string name="signal_regroup">Rapatkan Barisan</string>
+    <string name="sos_button_label">SOS DARURAT</string>
+    <string name="sos_hold_hint">Tahan 2 detik untuk kirim SOS</string>
+    <string name="sos_cancel_button">Batalkan SOS</string>
 </resources>

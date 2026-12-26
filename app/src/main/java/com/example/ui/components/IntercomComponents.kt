@@ -19,6 +19,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -660,6 +662,14 @@ fun TalkModeToggleBar(
                 onClick = { onSelectMode(TalkMode.PUSH_TO_TALK) },
                 modifier = Modifier.weight(1f)
             )
+            TalkModeOption(
+                title = stringResource(R.string.talk_mode_ptt_toggle),
+                icon = Icons.Rounded.Mic,
+                selected = talkMode == TalkMode.PTT_TOGGLE,
+                testTag = "talk_mode_ptt_toggle_button",
+                onClick = { onSelectMode(TalkMode.PTT_TOGGLE) },
+                modifier = Modifier.weight(1f)
+            )
         }
     }
 }
@@ -682,31 +692,33 @@ private fun TalkModeOption(
         label = "talk_mode_border"
     )
 
-    Row(
+    Column(
         modifier = modifier
-            .height(50.dp)
+            .height(54.dp)
             .clip(MaterialTheme.shapes.small)
             .background(bgColor)
             .border(1.5.dp, borderColor, MaterialTheme.shapes.small)
             .clickable(onClick = onClick)
             .testTag(testTag)
-            .padding(horizontal = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center
+            .padding(horizontal = 6.dp, vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
     ) {
         Icon(
             imageVector = icon,
             contentDescription = title,
             tint = if (selected) LiveEmerald else TextSecondary,
-            modifier = Modifier.size(18.dp)
+            modifier = Modifier.size(16.dp)
         )
-        Spacer(modifier = Modifier.width(6.dp))
+        Spacer(modifier = Modifier.height(2.dp))
         Text(
             text = title,
-            style = MaterialTheme.typography.labelLarge,
+            style = MaterialTheme.typography.labelSmall,
             color = if (selected) TextHighContrast else TextSecondary,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center
         )
     }
 }
@@ -723,18 +735,20 @@ fun GiantVoiceControlButton(
     modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
-    val isPtt = talkMode == TalkMode.PUSH_TO_TALK
+    val isPttHold = talkMode == TalkMode.PUSH_TO_TALK
+    val isPttToggle = talkMode == TalkMode.PTT_TOGGLE
+    val isAnyPtt = isPttHold || isPttToggle
 
     val isActiveGreen = when {
         isMuted -> false
-        isPtt -> isPttPressed
+        isAnyPtt -> isPttPressed
         else -> true
     }
 
     val coreColor by animateColorAsState(
         targetValue = when {
             isMuted -> MuteCrimson
-            isPtt && !isPttPressed -> CockpitSurfaceElevated
+            isAnyPtt && !isPttPressed -> CockpitSurfaceElevated
             else -> LiveEmerald
         },
         animationSpec = spring(),
@@ -744,7 +758,7 @@ fun GiantVoiceControlButton(
     val ringColor by animateColorAsState(
         targetValue = when {
             isMuted -> MuteCrimson
-            isPtt && !isPttPressed -> RiderAmber
+            isAnyPtt && !isPttPressed -> RiderAmber
             else -> LiveEmerald
         },
         animationSpec = spring(),
@@ -759,37 +773,52 @@ fun GiantVoiceControlButton(
 
     val buttonHeadline = when {
         isMuted -> stringResource(R.string.action_mute)
-        isPtt && isPttPressed -> stringResource(R.string.action_ptt_talking)
-        isPtt -> stringResource(R.string.action_ptt_hold)
+        isPttHold && isPttPressed -> stringResource(R.string.action_ptt_talking)
+        isPttHold -> stringResource(R.string.action_ptt_hold)
+        isPttToggle && isPttPressed -> stringResource(R.string.action_ptt_talking)
+        isPttToggle -> stringResource(R.string.action_ptt_toggle_idle)
         else -> stringResource(R.string.action_unmute)
     }
 
     val buttonSubtext = when {
         isMuted -> "KETUK UNTUK AKTIFKAN"
-        isPtt && isPttPressed -> "LEPAS UNTUK BERHENTI"
-        isPtt -> "MODE PUSH-TO-TALK"
+        isPttHold && isPttPressed -> "LEPAS UNTUK BERHENTI"
+        isPttHold -> "MODE PTT TAHAN"
+        isPttToggle && isPttPressed -> stringResource(R.string.action_ptt_toggle_talking)
+        isPttToggle -> "MODE PTT 1X KETUK"
         isTransmitting -> "SUARA TERKIRIM"
         else -> "KETUK UNTUK MUTE"
     }
 
-    val interactionModifier = if (isPtt && !isMuted) {
-        Modifier.pointerInput(Unit) {
-            detectTapGestures(
-                onPress = {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onPttChanged(true)
-                    try {
-                        tryAwaitRelease()
-                    } finally {
-                        onPttChanged(false)
+    val interactionModifier = when {
+        isPttHold && !isMuted -> {
+            Modifier.pointerInput(Unit) {
+                detectTapGestures(
+                    onPress = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onPttChanged(true)
+                        try {
+                            tryAwaitRelease()
+                        } finally {
+                            onPttChanged(false)
+                        }
                     }
-                }
-            )
+                )
+            }
         }
-    } else {
-        Modifier.clickable {
-            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-            onToggleMute()
+
+        isPttToggle && !isMuted -> {
+            Modifier.clickable {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                onPttChanged(!isPttPressed)
+            }
+        }
+
+        else -> {
+            Modifier.clickable {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                onToggleMute()
+            }
         }
     }
 
@@ -840,7 +869,7 @@ fun GiantVoiceControlButton(
                 )
                 .border(
                     width = 3.dp,
-                    color = if (isPtt && !isPttPressed && !isMuted) RiderAmber else TextHighContrast.copy(alpha = 0.22f),
+                    color = if (isAnyPtt && !isPttPressed && !isMuted) RiderAmber else TextHighContrast.copy(alpha = 0.22f),
                     shape = CircleShape
                 )
                 .then(interactionModifier)
@@ -856,11 +885,11 @@ fun GiantVoiceControlButton(
                 Icon(
                     imageVector = when {
                         isMuted -> Icons.Rounded.MicOff
-                        isPtt && !isPttPressed -> Icons.Rounded.TouchApp
+                        isAnyPtt && !isPttPressed -> Icons.Rounded.TouchApp
                         else -> Icons.Rounded.Mic
                     },
                     contentDescription = null,
-                    tint = if (isPtt && !isPttPressed && !isMuted) RiderAmber else contentTint,
+                    tint = if (isAnyPtt && !isPttPressed && !isMuted) RiderAmber else contentTint,
                     modifier = Modifier.size(50.dp)
                 )
                 Spacer(modifier = Modifier.height(6.dp))
@@ -883,6 +912,7 @@ fun GiantVoiceControlButton(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun VoxWindFilterCard(
     micLevel: Float,
@@ -898,6 +928,7 @@ fun VoxWindFilterCard(
     val statusText = when {
         isMuted -> stringResource(R.string.vox_muted)
         talkMode == TalkMode.PUSH_TO_TALK && !isTransmitting -> stringResource(R.string.vox_ptt_idle)
+        talkMode == TalkMode.PTT_TOGGLE && !isTransmitting -> "Ketuk tombol untuk mulai bicara"
         isTransmitting -> stringResource(R.string.vox_transmitting)
         else -> stringResource(R.string.vox_gated)
     }
@@ -954,36 +985,31 @@ fun VoxWindFilterCard(
             )
 
             Row(
-                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.GraphicEq,
-                        contentDescription = null,
-                        tint = statusColor,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = statusText,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = statusColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                Icon(
+                    imageVector = Icons.Rounded.GraphicEq,
+                    contentDescription = null,
+                    tint = statusColor,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = statusColor
+                )
+            }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    DspBadge("G711", true)
-                    DspBadge("AEC", dspStatus.aecEnabled)
-                    DspBadge("NS", dspStatus.nsEnabled)
-                    DspBadge("AGC", dspStatus.agcEnabled)
-                }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                DspBadge("G711", true)
+                DspBadge("AEC", dspStatus.aecEnabled)
+                DspBadge("NS", dspStatus.nsEnabled)
+                DspBadge("AGC", dspStatus.agcEnabled)
             }
 
             Slider(

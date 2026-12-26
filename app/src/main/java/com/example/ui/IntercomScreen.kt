@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Podcasts
+import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SportsMotorsports
 import androidx.compose.material.icons.rounded.WifiOff
@@ -61,6 +62,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -71,12 +73,19 @@ import com.example.network.AudioOutputMode
 import com.example.network.ConnectionStatus
 import com.example.network.IntercomRole
 import com.example.network.IntercomUiState
+import com.example.network.QuickSignalCode
 import com.example.network.TalkMode
 import com.example.ui.components.AudioRouteSelectorCard
 import com.example.ui.components.CockpitStatusHeader
 import com.example.ui.components.ConnectedRidersCard
 import com.example.ui.components.GiantVoiceControlButton
+import com.example.ui.components.HostQrPinDialog
+import com.example.ui.components.MemberJoinPinDialog
+import com.example.ui.components.QuickSignalsPanel
 import com.example.ui.components.RadarPulseVisual
+import com.example.ui.components.SignalBannerOverlay
+import com.example.ui.components.SosAlertDialog
+import com.example.ui.components.SosHoldButton
 import com.example.ui.components.TalkModeToggleBar
 import com.example.ui.permissions.PermissionGuideCard
 import com.example.ui.permissions.rememberIntercomPermissionController
@@ -103,28 +112,37 @@ fun IntercomScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     var pendingRoleAction by remember { mutableStateOf<IntercomRole?>(null) }
+    var pendingMemberPin by remember { mutableStateOf<String?>(null) }
+    var showHostQrDialog by remember { mutableStateOf(false) }
+    var showMemberJoinDialog by remember { mutableStateOf(false) }
 
     val permissionController = rememberIntercomPermissionController(
         onAllCriticalGranted = {
             viewModel.refreshAudioDevices()
             when (pendingRoleAction) {
-                IntercomRole.HOST_ROAD_CAPTAIN -> viewModel.startAsHost()
-                IntercomRole.MEMBER_RIDER -> viewModel.startAsMember()
+                IntercomRole.HOST_ROAD_CAPTAIN -> viewModel.startAsHost(uiState.roomPin)
+                IntercomRole.MEMBER_RIDER -> {
+                    val pin = pendingMemberPin ?: uiState.roomPin
+                    viewModel.startAsMember(pin)
+                }
                 else -> Unit
             }
             pendingRoleAction = null
+            pendingMemberPin = null
         }
     )
 
-    val triggerRoleStart: (IntercomRole) -> Unit = { role ->
+    val triggerRoleStart: (IntercomRole, String?) -> Unit = { role, customPin ->
+        val targetPin = customPin ?: uiState.roomPin
         if (permissionController.allCriticalGranted) {
             when (role) {
-                IntercomRole.HOST_ROAD_CAPTAIN -> viewModel.startAsHost()
-                IntercomRole.MEMBER_RIDER -> viewModel.startAsMember()
+                IntercomRole.HOST_ROAD_CAPTAIN -> viewModel.startAsHost(targetPin)
+                IntercomRole.MEMBER_RIDER -> viewModel.startAsMember(targetPin)
                 IntercomRole.NONE -> Unit
             }
         } else {
             pendingRoleAction = role
+            pendingMemberPin = targetPin
             permissionController.requestPermissions()
         }
     }
@@ -147,6 +165,11 @@ fun IntercomScreen(
                 connectionStatus = uiState.connectionStatus,
                 signalQuality = uiState.primarySignalQuality,
                 batteryPercent = uiState.batteryPercent
+            )
+
+            SignalBannerOverlay(
+                alert = uiState.activeSignalBanner,
+                onDismiss = viewModel::dismissSignalBanner
             )
 
             AnimatedVisibility(visible = !uiState.errorMessage.isNullOrBlank()) {
@@ -173,13 +196,15 @@ fun IntercomScreen(
                     CockpitStage.STANDBY -> StandbyCockpitContent(
                         uiState = uiState,
                         onOpenSettings = onOpenSettings,
-                        onStartHost = { triggerRoleStart(IntercomRole.HOST_ROAD_CAPTAIN) },
-                        onStartMember = { triggerRoleStart(IntercomRole.MEMBER_RIDER) },
+                        onShowHostQrPin = { showHostQrDialog = true },
+                        onStartHost = { triggerRoleStart(IntercomRole.HOST_ROAD_CAPTAIN, uiState.roomPin) },
+                        onStartMember = { showMemberJoinDialog = true },
                         onSelectAudioOutput = viewModel::selectAudioOutput
                     )
 
                     CockpitStage.SEARCHING -> SearchingCockpitContent(
                         uiState = uiState,
+                        onShowHostQrPin = { showHostQrDialog = true },
                         onSelectAudioOutput = viewModel::selectAudioOutput,
                         onCancel = viewModel::disconnect
                     )
@@ -190,6 +215,10 @@ fun IntercomScreen(
                         onToggleMute = viewModel::toggleMute,
                         onTalkModeChange = viewModel::setTalkMode,
                         onPttChanged = viewModel::setPttPressed,
+                        onSendSignal = viewModel::sendQuickSignal,
+                        onTriggerSos = viewModel::triggerSos,
+                        onCancelSos = viewModel::cancelSos,
+                        onShowHostQrPin = { showHostQrDialog = true },
                         onOpenSettings = onOpenSettings,
                         onSelectAudioOutput = viewModel::selectAudioOutput,
                         onDisconnect = viewModel::disconnect
@@ -199,6 +228,43 @@ fun IntercomScreen(
 
             Spacer(modifier = Modifier.height(8.dp))
         }
+    }
+
+    if (showHostQrDialog) {
+        HostQrPinDialog(
+            roomPin = uiState.roomPin,
+            isEditable = !uiState.isSessionActive,
+            onPinChange = viewModel::updateRoomPin,
+            onRegeneratePin = viewModel::regenerateRoomPin,
+            onStartHost = if (!uiState.isSessionActive) {
+                {
+                    showHostQrDialog = false
+                    triggerRoleStart(IntercomRole.HOST_ROAD_CAPTAIN, uiState.roomPin)
+                }
+            } else {
+                null
+            },
+            onDismiss = { showHostQrDialog = false }
+        )
+    }
+
+    if (showMemberJoinDialog) {
+        MemberJoinPinDialog(
+            initialPin = "",
+            onJoinWithPin = { enteredPin ->
+                showMemberJoinDialog = false
+                triggerRoleStart(IntercomRole.MEMBER_RIDER, enteredPin)
+            },
+            onDismiss = { showMemberJoinDialog = false }
+        )
+    }
+
+    val activeSos = uiState.activeSosAlert
+    if (activeSos != null) {
+        SosAlertDialog(
+            alert = activeSos,
+            onDismiss = viewModel::dismissSosAlert
+        )
     }
 }
 
@@ -306,6 +372,7 @@ private fun RadioErrorBanner(
 private fun StandbyCockpitContent(
     uiState: IntercomUiState,
     onOpenSettings: () -> Unit,
+    onShowHostQrPin: () -> Unit,
     onStartHost: () -> Unit,
     onStartMember: () -> Unit,
     onSelectAudioOutput: (AudioOutputMode) -> Unit
@@ -385,7 +452,7 @@ private fun StandbyCockpitContent(
         RoleActionCard(
             title = stringResource(R.string.role_host_title),
             subtitle = stringResource(R.string.role_host_subtitle),
-            badge = "HOST • P2P STAR • SMART RELAY",
+            badge = "HOST • PIN ${uiState.roomPin} • SMART RELAY",
             icon = Icons.Rounded.Podcasts,
             accentColor = RiderAmber,
             containerColor = RiderAmberContainer,
@@ -393,11 +460,34 @@ private fun StandbyCockpitContent(
             onClick = onStartHost
         )
 
-        // Role Button 2: Member (Rider) - Join Group
+        OutlinedButton(
+            onClick = onShowHostQrPin,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("standby_show_qr_pin_button"),
+            shape = MaterialTheme.shapes.medium,
+            border = BorderStroke(1.dp, RiderAmber.copy(alpha = 0.7f))
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.QrCode2,
+                contentDescription = stringResource(R.string.pin_show_qr_button),
+                tint = RiderAmber,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = "Atur PIN & QR Room (${uiState.roomPin})",
+                style = MaterialTheme.typography.labelLarge,
+                color = RiderAmber
+            )
+        }
+
+        // Role Button 2: Member (Rider) - Join Group via PIN or QR Scan
         RoleActionCard(
             title = stringResource(R.string.role_member_title),
-            subtitle = stringResource(R.string.role_member_subtitle),
-            badge = "MEMBER • GABUNG GRUP",
+            subtitle = "Masukkan 4 digit PIN atau Scan QR Road Captain",
+            badge = "MEMBER • PIN / SCAN QR",
             icon = Icons.Rounded.Groups,
             accentColor = BoncengerCyan,
             containerColor = BoncengerCyanContainer,
@@ -505,6 +595,7 @@ private fun RoleActionCard(
 @Composable
 private fun SearchingCockpitContent(
     uiState: IntercomUiState,
+    onShowHostQrPin: () -> Unit,
     onSelectAudioOutput: (AudioOutputMode) -> Unit,
     onCancel: () -> Unit
 ) {
@@ -568,11 +659,38 @@ private fun SearchingCockpitContent(
                     color = CockpitSurfaceElevated
                 ) {
                     Text(
-                        text = "Nama Rider: ${uiState.localDeviceName}",
+                        text = "Nama Rider: ${uiState.localDeviceName} • PIN ${uiState.roomPin}",
                         style = MaterialTheme.typography.labelMedium,
                         color = TextHighContrast,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                     )
+                }
+
+                if (uiState.role == IntercomRole.HOST_ROAD_CAPTAIN) {
+                    Button(
+                        onClick = onShowHostQrPin,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("searching_show_qr_pin_button"),
+                        shape = MaterialTheme.shapes.medium,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = RiderAmber,
+                            contentColor = OnAccentDark
+                        )
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.QrCode2,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.pin_show_qr_button),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
         }
@@ -614,6 +732,10 @@ private fun ConnectedCockpitContent(
     onToggleMute: () -> Unit,
     onTalkModeChange: (TalkMode) -> Unit,
     onPttChanged: (Boolean) -> Unit,
+    onSendSignal: (QuickSignalCode) -> Unit,
+    onTriggerSos: () -> Unit,
+    onCancelSos: () -> Unit,
+    onShowHostQrPin: () -> Unit,
     onOpenSettings: () -> Unit,
     onSelectAudioOutput: (AudioOutputMode) -> Unit,
     onDisconnect: () -> Unit
@@ -641,6 +763,37 @@ private fun ConnectedCockpitContent(
             formattedDuration = formattedDuration
         )
 
+        if (uiState.role == IntercomRole.HOST_ROAD_CAPTAIN) {
+            OutlinedButton(
+                onClick = onShowHostQrPin,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("connected_show_qr_pin_button"),
+                shape = MaterialTheme.shapes.medium,
+                border = BorderStroke(1.5.dp, RiderAmber)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.QrCode2,
+                    contentDescription = null,
+                    tint = RiderAmber,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "${stringResource(R.string.pin_show_qr_button)} • ",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = RiderAmber
+                )
+                Text(
+                    text = uiState.roomPin,
+                    style = MaterialTheme.typography.labelLarge.copy(fontFamily = FontFamily.Monospace),
+                    color = TextHighContrast,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
         if (isWideScreen) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -661,7 +814,7 @@ private fun ConnectedCockpitContent(
                         onToggleMute = onToggleMute,
                         onPttChanged = onPttChanged
                     )
-                    if (uiState.talkMode == TalkMode.PUSH_TO_TALK) {
+                    if (uiState.talkMode != TalkMode.ALWAYS_ON_VOX) {
                         QuickMuteButtonInPtt(
                             isMuted = uiState.isMuted,
                             onToggleMute = onToggleMute
@@ -702,7 +855,7 @@ private fun ConnectedCockpitContent(
                 )
             }
 
-            if (uiState.talkMode == TalkMode.PUSH_TO_TALK) {
+            if (uiState.talkMode != TalkMode.ALWAYS_ON_VOX) {
                 QuickMuteButtonInPtt(
                     isMuted = uiState.isMuted,
                     onToggleMute = onToggleMute
@@ -714,6 +867,14 @@ private fun ConnectedCockpitContent(
                 onSelectMode = onTalkModeChange
             )
 
+            QuickSignalsPanel(onSendSignal = onSendSignal)
+
+            SosHoldButton(
+                isLocalSosActive = uiState.isLocalSosActive,
+                onTriggerSos = onTriggerSos,
+                onCancelSos = onCancelSos
+            )
+
             AudioRouteSelectorCard(
                 audioRoute = uiState.audioRoute,
                 onSelectMode = onSelectAudioOutput
@@ -722,6 +883,15 @@ private fun ConnectedCockpitContent(
             VoxStatusShortcutPill(
                 uiState = uiState,
                 onClick = onOpenSettings
+            )
+        }
+
+        if (isWideScreen) {
+            QuickSignalsPanel(onSendSignal = onSendSignal)
+            SosHoldButton(
+                isLocalSosActive = uiState.isLocalSosActive,
+                onTriggerSos = onTriggerSos,
+                onCancelSos = onCancelSos
             )
         }
 
@@ -796,6 +966,7 @@ private fun VoxStatusShortcutPill(
         uiState.isMuted -> stringResource(R.string.vox_muted)
         uiState.isTransmitting -> stringResource(R.string.vox_transmitting)
         uiState.talkMode == TalkMode.PUSH_TO_TALK -> stringResource(R.string.vox_ptt_idle)
+        uiState.talkMode == TalkMode.PTT_TOGGLE -> "Ketuk tombol untuk mulai bicara"
         else -> stringResource(R.string.vox_gated)
     }
     val voxPercent = (uiState.voxThreshold * 100).toInt().coerceIn(0, 100)

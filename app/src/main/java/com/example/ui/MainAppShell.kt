@@ -293,6 +293,8 @@ fun MainAppShell(
                             onRiderNameChange = intercomViewModel::updateRiderName,
                             onSelectAudioOutput = intercomViewModel::selectAudioOutput,
                             onVoxThresholdChange = intercomViewModel::setVoxThreshold,
+                            onRogerBeepChange = intercomViewModel::setRogerBeepEnabled,
+                            onVolumeDownPttChange = intercomViewModel::setVolumeDownPttEnabled,
                             onCheckUpdateManually = intercomViewModel::checkUpdateManually
                         )
                     }

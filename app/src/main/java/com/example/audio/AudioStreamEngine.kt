@@ -105,7 +105,7 @@ class AudioStreamEngine {
 
     fun setTalkMode(mode: TalkMode) {
         talkModeRef.set(mode)
-        if (mode == TalkMode.PUSH_TO_TALK && !pttPressed.get()) {
+        if (mode != TalkMode.ALWAYS_ON_VOX && !pttPressed.get()) {
             _isTransmitting.value = false
         }
     }
@@ -125,6 +125,7 @@ class AudioStreamEngine {
     @SuppressLint("MissingPermission")
     fun startCapture(
         onAudioPacketReady: (packetBytes: ByteArray) -> Unit,
+        onTransmissionStateChanged: (started: Boolean) -> Unit = {},
         onCaptureError: (Throwable) -> Unit = {}
     ) {
         if (isCapturing.get()) return
@@ -133,6 +134,7 @@ class AudioStreamEngine {
         captureThread = Thread({
             Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
             var audioRecord: AudioRecord? = null
+            var wasGateOpen = false
             try {
                 val minBuf = AudioRecord.getMinBufferSize(SAMPLE_RATE, CHANNEL_IN, AUDIO_ENCODING)
                 val bufferSize = maxOf(minBuf, FRAME_BYTES_PCM * 2)
@@ -156,7 +158,6 @@ class AudioStreamEngine {
                 val muLawScratch = ByteArray(SAMPLES_PER_FRAME)
 
                 var lastVoiceDetectedMs = 0L
-                var wasGateOpen = false
                 var smoothedLevel = 0f
 
                 while (isCapturing.get() && !Thread.currentThread().isInterrupted) {
@@ -177,7 +178,7 @@ class AudioStreamEngine {
 
                     val shouldTransmit = when {
                         isMutedNow -> false
-                        mode == TalkMode.PUSH_TO_TALK -> pttPressed.get()
+                        mode == TalkMode.PUSH_TO_TALK || mode == TalkMode.PTT_TOGGLE -> pttPressed.get()
                         else -> {
                             val threshold = voxThreshold
                             if (threshold <= 0.01f || normalizedLevel >= threshold) {
@@ -192,6 +193,9 @@ class AudioStreamEngine {
                     _isTransmitting.value = shouldTransmit
 
                     if (shouldTransmit) {
+                        if (!wasGateOpen) {
+                            onTransmissionStateChanged(true)
+                        }
                         val encodedLen = G711MuLawCodec.encode(pcmFrame, samplesRead, muLawScratch)
                         val packet = IntercomPacketProtocol.buildAudioPacket(
                             senderId = localSenderId.get(),
@@ -210,6 +214,7 @@ class AudioStreamEngine {
                             length = encodedLen
                         )
                         onAudioPacketReady(packet)
+                        onTransmissionStateChanged(false)
                         wasGateOpen = false
                     }
                     // When gate is closed / muted: send NOTHING to conserve bandwidth & block wind
@@ -220,6 +225,9 @@ class AudioStreamEngine {
                     onCaptureError(t)
                 }
             } finally {
+                if (wasGateOpen) {
+                    onTransmissionStateChanged(false)
+                }
                 isCapturing.set(false)
                 _micLevel.value = 0f
                 _isTransmitting.value = false

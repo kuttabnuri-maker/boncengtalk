@@ -12,12 +12,17 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.location.Location
+import android.location.LocationManager
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
 import android.os.BatteryManager
 import android.os.Binder
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.util.Log
+import android.view.KeyEvent
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -25,17 +30,22 @@ import com.example.MainActivity
 import com.example.R
 import com.example.audio.AudioRouter
 import com.example.audio.AudioStreamEngine
+import com.example.audio.VoiceFeedbackEngine
 import com.example.cockpit.RideTrackerEngine
 import com.example.cockpit.RiderLocation
 import com.example.network.AudioOutputMode
 import com.example.network.ConnectionStatus
+import com.example.network.ControlAlert
+import com.example.network.IntercomPacketProtocol
 import com.example.network.IntercomRole
 import com.example.network.IntercomUiState
 import com.example.network.NearbyIntercomManager
+import com.example.network.QuickSignalCode
 import com.example.network.TalkMode
 import com.example.network.defaultDeviceDisplayName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -78,26 +88,36 @@ class IntercomForegroundService : Service() {
         const val ACTION_TOGGLE_MUTE = "com.example.action.TOGGLE_MUTE"
         const val ACTION_SET_TALK_MODE = "com.example.action.SET_TALK_MODE"
         const val ACTION_SET_PTT = "com.example.action.SET_PTT"
+        const val ACTION_TOGGLE_PTT_LATCH = "com.example.action.TOGGLE_PTT_LATCH"
         const val ACTION_SET_VOX = "com.example.action.SET_VOX"
         const val ACTION_SELECT_AUDIO_OUTPUT = "com.example.action.SELECT_AUDIO_OUTPUT"
+        const val ACTION_SEND_SIGNAL = "com.example.action.SEND_SIGNAL"
+        const val ACTION_TRIGGER_SOS = "com.example.action.TRIGGER_SOS"
+        const val ACTION_CANCEL_SOS = "com.example.action.CANCEL_SOS"
+        const val ACTION_SET_ROGER_BEEP = "com.example.action.SET_ROGER_BEEP"
         const val ACTION_DISCONNECT = "com.example.action.DISCONNECT"
 
         const val EXTRA_DEVICE_NAME = "extra_device_name"
+        const val EXTRA_ROOM_PIN = "extra_room_pin"
         const val EXTRA_TALK_MODE = "extra_talk_mode"
         const val EXTRA_PTT_PRESSED = "extra_ptt_pressed"
         const val EXTRA_VOX_THRESHOLD = "extra_vox_threshold"
         const val EXTRA_AUDIO_OUTPUT = "extra_audio_output"
+        const val EXTRA_SIGNAL_CODE = "extra_signal_code"
+        const val EXTRA_ROGER_BEEP = "extra_roger_beep"
 
-        fun createStartHostIntent(context: Context, riderName: String): Intent =
+        fun createStartHostIntent(context: Context, riderName: String, roomPin: String): Intent =
             Intent(context, IntercomForegroundService::class.java).apply {
                 action = ACTION_START_HOST
                 putExtra(EXTRA_DEVICE_NAME, riderName)
+                putExtra(EXTRA_ROOM_PIN, roomPin)
             }
 
-        fun createStartMemberIntent(context: Context, riderName: String): Intent =
+        fun createStartMemberIntent(context: Context, riderName: String, roomPin: String): Intent =
             Intent(context, IntercomForegroundService::class.java).apply {
                 action = ACTION_START_MEMBER
                 putExtra(EXTRA_DEVICE_NAME, riderName)
+                putExtra(EXTRA_ROOM_PIN, roomPin)
             }
 
         fun createDisconnectIntent(context: Context): Intent =
@@ -120,11 +140,14 @@ class IntercomForegroundService : Service() {
 
     private lateinit var audioRouter: AudioRouter
     private lateinit var audioEngine: AudioStreamEngine
+    private lateinit var voiceFeedback: VoiceFeedbackEngine
     private lateinit var nearbyManager: NearbyIntercomManager
     private lateinit var notificationManager: NotificationManager
     private lateinit var rideTracker: RideTrackerEngine
 
     private var wakeLock: PowerManager.WakeLock? = null
+    private var mediaSession: MediaSession? = null
+    private var signalBannerJob: Job? = null
     private var isBatteryReceiverRegistered = false
 
     private val batteryReceiver = object : BroadcastReceiver() {
@@ -145,6 +168,7 @@ class IntercomForegroundService : Service() {
 
         audioRouter = AudioRouter(this)
         audioEngine = AudioStreamEngine()
+        voiceFeedback = VoiceFeedbackEngine(this)
         rideTracker = RideTrackerEngine.getInstance(this)
         nearbyManager = NearbyIntercomManager(
             context = this,
@@ -158,17 +182,27 @@ class IntercomForegroundService : Service() {
                         onAudioPacketReady = { packetBytes ->
                             nearbyManager.sendAudioPacket(packetBytes)
                         },
+                        onTransmissionStateChanged = { started ->
+                            if (IntercomServiceStateHolder.state.value.rogerBeepEnabled) {
+                                voiceFeedback.playRogerBeep(started)
+                            }
+                        },
                         onCaptureError = { error ->
                             Log.w(TAG, "Audio capture error: ${error.message}")
                         }
                     )
+                    setupMediaSession()
                 } else {
+                    releaseMediaSession()
                     audioEngine.stopAll()
                     audioRouter.deactivateCommunicationSession()
                 }
             },
             onIncomingAudioPacket = { senderId, packetBytes ->
                 audioEngine.enqueueRemoteMuLawPacket(senderId, packetBytes)
+            },
+            onIncomingControlAlert = { alert ->
+                handleIncomingControlAlert(alert)
             },
             onRemoteRiderRemoved = { senderId ->
                 audioEngine.removeRemoteSender(senderId)
@@ -196,13 +230,17 @@ class IntercomForegroundService : Service() {
             ACTION_START_HOST -> {
                 val name = intent.getStringExtra(EXTRA_DEVICE_NAME)
                     ?: IntercomServiceStateHolder.state.value.localDeviceName
-                startIntercomAs(IntercomRole.HOST_ROAD_CAPTAIN, name)
+                val pin = intent.getStringExtra(EXTRA_ROOM_PIN)
+                    ?: IntercomServiceStateHolder.state.value.roomPin
+                startIntercomAs(IntercomRole.HOST_ROAD_CAPTAIN, name, pin)
             }
 
             ACTION_START_MEMBER -> {
                 val name = intent.getStringExtra(EXTRA_DEVICE_NAME)
                     ?: IntercomServiceStateHolder.state.value.localDeviceName
-                startIntercomAs(IntercomRole.MEMBER_RIDER, name)
+                val pin = intent.getStringExtra(EXTRA_ROOM_PIN)
+                    ?: IntercomServiceStateHolder.state.value.roomPin
+                startIntercomAs(IntercomRole.MEMBER_RIDER, name, pin)
             }
 
             ACTION_TOGGLE_MUTE -> toggleMute()
@@ -219,6 +257,8 @@ class IntercomForegroundService : Service() {
                 setPttPressed(pressed)
             }
 
+            ACTION_TOGGLE_PTT_LATCH -> togglePttLatch()
+
             ACTION_SET_VOX -> {
                 val threshold = intent.getFloatExtra(EXTRA_VOX_THRESHOLD, 0.18f)
                 setVoxThreshold(threshold)
@@ -231,6 +271,20 @@ class IntercomForegroundService : Service() {
                 selectAudioOutput(mode)
             }
 
+            ACTION_SEND_SIGNAL -> {
+                val codeName = intent.getStringExtra(EXTRA_SIGNAL_CODE).orEmpty()
+                QuickSignalCode.fromCode(codeName)?.let { sendQuickSignal(it) }
+            }
+
+            ACTION_TRIGGER_SOS -> triggerLocalSos()
+
+            ACTION_CANCEL_SOS -> cancelLocalSos()
+
+            ACTION_SET_ROGER_BEEP -> {
+                val enabled = intent.getBooleanExtra(EXTRA_ROGER_BEEP, true)
+                IntercomServiceStateHolder.updateState { it.copy(rogerBeepEnabled = enabled) }
+            }
+
             ACTION_DISCONNECT -> stopSessionAndService()
         }
 
@@ -239,8 +293,11 @@ class IntercomForegroundService : Service() {
 
     override fun onDestroy() {
         Log.i(TAG, "Destroying IntercomForegroundService")
+        signalBannerJob?.cancel()
+        releaseMediaSession()
         serviceScope.cancel()
         audioEngine.stopAll()
+        voiceFeedback.release()
         nearbyManager.release()
         audioRouter.deactivateCommunicationSession()
         audioRouter.stopMonitoring()
@@ -259,19 +316,28 @@ class IntercomForegroundService : Service() {
                 connectedSinceMs = null,
                 reconnectAttempt = 0,
                 statusMessage = null,
-                remoteRiderLocations = emptyMap()
+                remoteRiderLocations = emptyMap(),
+                isLocalSosActive = false,
+                activeSignalBanner = null
             )
         }
         super.onDestroy()
     }
 
-    fun startIntercomAs(role: IntercomRole, riderName: String) {
+    fun startIntercomAs(role: IntercomRole, riderName: String, roomPin: String) {
         val cleanName = riderName.trim().ifBlank { defaultDeviceDisplayName() }
+        val cleanPin = IntercomPacketProtocol.sanitizePin(roomPin)
+            .takeIf { IntercomPacketProtocol.isValidPin(it) }
+            ?: IntercomPacketProtocol.generateRandomRoomPin()
         IntercomServiceStateHolder.updateState {
             it.copy(
                 localDeviceName = cleanName,
+                roomPin = cleanPin,
                 role = role,
-                errorMessage = null
+                errorMessage = null,
+                isLocalSosActive = false,
+                activeSignalBanner = null,
+                activeSosAlert = null
             )
         }
 
@@ -279,8 +345,8 @@ class IntercomForegroundService : Service() {
         acquireWakeLock()
 
         when (role) {
-            IntercomRole.HOST_ROAD_CAPTAIN -> nearbyManager.startAsHost(cleanName)
-            IntercomRole.MEMBER_RIDER -> nearbyManager.startAsMember(cleanName)
+            IntercomRole.HOST_ROAD_CAPTAIN -> nearbyManager.startAsHost(cleanName, cleanPin)
+            IntercomRole.MEMBER_RIDER -> nearbyManager.startAsMember(cleanName, cleanPin)
             IntercomRole.NONE -> stopSessionAndService()
         }
     }
@@ -314,6 +380,15 @@ class IntercomForegroundService : Service() {
         IntercomServiceStateHolder.updateState { it.copy(isPttPressed = pressed) }
     }
 
+    fun togglePttLatch() {
+        val current = IntercomServiceStateHolder.state.value
+        if (current.talkMode == TalkMode.ALWAYS_ON_VOX) {
+            toggleMute()
+        } else {
+            setPttPressed(!current.isPttPressed)
+        }
+    }
+
     fun setVoxThreshold(threshold: Float) {
         val clamped = threshold.coerceIn(0f, 1f)
         audioEngine.setVoxThreshold(clamped)
@@ -325,13 +400,172 @@ class IntercomForegroundService : Service() {
         updateNotificationIfActive()
     }
 
+    fun sendQuickSignal(code: QuickSignalCode) {
+        val sender = IntercomServiceStateHolder.state.value.localDeviceName
+        val alert = ControlAlert(
+            type = "SIGNAL",
+            senderName = sender,
+            code = code.name,
+            timestampMs = System.currentTimeMillis()
+        )
+        nearbyManager.sendControlAlert(alert)
+        showTransientSignalBanner(alert)
+        if (IntercomServiceStateHolder.state.value.rogerBeepEnabled) {
+            voiceFeedback.playRogerBeep(started = true)
+        }
+    }
+
+    fun triggerLocalSos() {
+        val coords = resolveLatestCoordinates()
+        val sender = IntercomServiceStateHolder.state.value.localDeviceName
+        val alert = ControlAlert(
+            type = "SOS",
+            senderName = sender,
+            code = "SOS",
+            lat = coords?.first,
+            lng = coords?.second,
+            timestampMs = System.currentTimeMillis()
+        )
+        IntercomServiceStateHolder.updateState { it.copy(isLocalSosActive = true) }
+        nearbyManager.sendControlAlert(alert)
+        pushGpsTelemetrySnapshot(isSosFlag = true)
+        voiceFeedback.playSosWarningBeep()
+    }
+
+    fun cancelLocalSos() {
+        IntercomServiceStateHolder.updateState { it.copy(isLocalSosActive = false) }
+        pushGpsTelemetrySnapshot(isSosFlag = false)
+    }
+
     fun stopSessionAndService() {
+        signalBannerJob?.cancel()
+        releaseMediaSession()
         audioEngine.stopAll()
         nearbyManager.disconnect(userInitiated = true)
         audioRouter.deactivateCommunicationSession()
         releaseWakeLock()
+        IntercomServiceStateHolder.updateState { it.copy(isLocalSosActive = false) }
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
+    }
+
+    private fun handleIncomingControlAlert(alert: ControlAlert) {
+        if (alert.isSos) {
+            IntercomServiceStateHolder.updateState { it.copy(activeSosAlert = alert) }
+            voiceFeedback.playSosWarningBeep()
+            voiceFeedback.speakAnnouncement(alert.displayMessage, flushQueue = true)
+        } else {
+            showTransientSignalBanner(alert)
+            voiceFeedback.speakAnnouncement(alert.displayMessage, flushQueue = true)
+        }
+    }
+
+    private fun showTransientSignalBanner(alert: ControlAlert) {
+        signalBannerJob?.cancel()
+        IntercomServiceStateHolder.updateState { it.copy(activeSignalBanner = alert) }
+        signalBannerJob = serviceScope.launch {
+            delay(6_000L)
+            IntercomServiceStateHolder.updateState { current ->
+                if (current.activeSignalBanner?.timestampMs == alert.timestampMs) {
+                    current.copy(activeSignalBanner = null)
+                } else {
+                    current
+                }
+            }
+        }
+    }
+
+    private fun resolveLatestCoordinates(): Pair<Double, Double>? {
+        val gps = rideTracker.state.value
+        val lat = gps.lat
+        val lng = gps.lng
+        if (lat != null && lng != null) return lat to lng
+
+        val hasFine = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        val hasCoarse = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasFine && !hasCoarse) return null
+
+        val lm = getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
+        val last: Location? = runCatching {
+            lm.getLastKnownLocation(LocationManager.GPS_PROVIDER)
+                ?: lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
+        }.getOrNull()
+        return last?.let { it.latitude to it.longitude }
+    }
+
+    private fun pushGpsTelemetrySnapshot(isSosFlag: Boolean) {
+        val netState = nearbyManager.networkState.value
+        if (netState.status != ConnectionStatus.CONNECTED) return
+        val coords = resolveLatestCoordinates() ?: return
+        val gps = rideTracker.state.value
+        nearbyManager.sendGpsTelemetry(
+            RiderLocation(
+                id = "rider_${netState.localSenderId}",
+                name = IntercomServiceStateHolder.state.value.localDeviceName,
+                lat = coords.first,
+                lng = coords.second,
+                speedKmh = gps.speedKmh,
+                headingDeg = gps.headingDeg,
+                altitudeM = gps.altitudeM,
+                isSos = isSosFlag,
+                lastUpdatedMs = System.currentTimeMillis()
+            )
+        )
+    }
+
+    private fun setupMediaSession() {
+        if (mediaSession != null) return
+        runCatching {
+            mediaSession = MediaSession(this, "BoncengTalkPttSession").apply {
+                setCallback(object : MediaSession.Callback() {
+                    override fun onMediaButtonEvent(mediaButtonIntent: Intent): Boolean {
+                        val keyEvent: KeyEvent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
+                        } else {
+                            @Suppress("DEPRECATION")
+                            mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT)
+                        }
+                        if (keyEvent != null && keyEvent.action == KeyEvent.ACTION_DOWN && keyEvent.repeatCount == 0) {
+                            when (keyEvent.keyCode) {
+                                KeyEvent.KEYCODE_HEADSETHOOK,
+                                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                                    togglePttLatch()
+                                    return true
+                                }
+                            }
+                        }
+                        return super.onMediaButtonEvent(mediaButtonIntent)
+                    }
+                })
+                setPlaybackState(
+                    PlaybackState.Builder()
+                        .setActions(
+                            PlaybackState.ACTION_PLAY_PAUSE or
+                                PlaybackState.ACTION_PLAY or
+                                PlaybackState.ACTION_PAUSE
+                        )
+                        .setState(PlaybackState.STATE_PLAYING, 0L, 1f)
+                        .build()
+                )
+                isActive = true
+            }
+        }.onFailure { err ->
+            Log.w(TAG, "MediaSession setup skipped: ${err.message}")
+        }
+    }
+
+    private fun releaseMediaSession() {
+        runCatching {
+            mediaSession?.isActive = false
+            mediaSession?.release()
+        }
+        mediaSession = null
     }
 
     private fun handleFatalSessionError(errorMessage: String) {
@@ -412,24 +646,8 @@ class IntercomForegroundService : Service() {
             while (isActive) {
                 val netState = nearbyManager.networkState.value
                 if (netState.status == ConnectionStatus.CONNECTED) {
-                    val gps = rideTracker.state.value
-                    val lat = gps.lat
-                    val lng = gps.lng
-                    if (lat != null && lng != null) {
-                        nearbyManager.sendGpsTelemetry(
-                            RiderLocation(
-                                id = "rider_${netState.localSenderId}",
-                                name = IntercomServiceStateHolder.state.value.localDeviceName,
-                                lat = lat,
-                                lng = lng,
-                                speedKmh = gps.speedKmh,
-                                headingDeg = gps.headingDeg,
-                                altitudeM = gps.altitudeM,
-                                isSos = false,
-                                lastUpdatedMs = System.currentTimeMillis()
-                            )
-                        )
-                    }
+                    val isLocalSos = IntercomServiceStateHolder.state.value.isLocalSosActive
+                    pushGpsTelemetrySnapshot(isSosFlag = isLocalSos)
                     nearbyManager.pruneExpiredLocations()
                 }
                 delay(2_000L)
@@ -541,10 +759,12 @@ class IntercomForegroundService : Service() {
 
         val micLabel = when {
             state.isMuted -> "Mic Di-Mute"
-            state.talkMode == TalkMode.PUSH_TO_TALK -> "Mode Push-to-Talk"
+            state.talkMode == TalkMode.PUSH_TO_TALK -> "Mode PTT Tahan"
+            state.talkMode == TalkMode.PTT_TOGGLE -> "Mode PTT 1x Ketuk"
             else -> "Mic Aktif (VOX)"
         }
-        val subtitle = "$micLabel • Audio: ${state.audioRoute.activeDeviceName}"
+        val pinSuffix = if (state.roomPin.isNotBlank()) " • PIN ${state.roomPin}" else ""
+        val subtitle = "$micLabel$pinSuffix • Audio: ${state.audioRoute.activeDeviceName}"
 
         val muteActionTitle = if (state.isMuted) {
             getString(R.string.notif_action_unmute)

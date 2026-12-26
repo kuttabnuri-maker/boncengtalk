@@ -21,7 +21,55 @@ enum class ConnectionStatus {
 
 enum class TalkMode {
     ALWAYS_ON_VOX,
-    PUSH_TO_TALK
+    PUSH_TO_TALK,
+    PTT_TOGGLE
+}
+
+enum class QuickSignalCode(
+    val title: String,
+    val bannerLabel: String
+) {
+    HAZARD("Bahaya di Depan", "BAHAYA DI DEPAN"),
+    PITSTOP("Butuh Pitstop", "BUTUH PITSTOP"),
+    FUEL("Cari SPBU", "CARI SPBU"),
+    REGROUP("Rapatkan Barisan", "RAPATKAN BARISAN");
+
+    fun formatTtsMessage(senderName: String): String {
+        val clean = senderName.ifBlank { "Rider" }
+        return when (this) {
+            HAZARD -> "$clean melaporkan bahaya di depan, harap waspada"
+            PITSTOP -> "$clean meminta pitstop istirahat"
+            FUEL -> "$clean perlu isi bensin, cari SPBU terdekat"
+            REGROUP -> "Perhatian, rapatkan barisan konvoi"
+        }
+    }
+
+    companion object {
+        fun fromCode(raw: String): QuickSignalCode? =
+            entries.firstOrNull { it.name.equals(raw.trim(), ignoreCase = true) }
+    }
+}
+
+data class ControlAlert(
+    val type: String,
+    val senderName: String,
+    val code: String = "",
+    val lat: Double? = null,
+    val lng: Double? = null,
+    val timestampMs: Long = System.currentTimeMillis()
+) {
+    val isSos: Boolean
+        get() = type.equals("SOS", ignoreCase = true)
+
+    val quickSignal: QuickSignalCode?
+        get() = QuickSignalCode.fromCode(code)
+
+    val displayMessage: String
+        get() = if (isSos) {
+            "Darurat! $senderName mengaktifkan sinyal SOS!"
+        } else {
+            quickSignal?.formatTtsMessage(senderName) ?: "$senderName mengirim sinyal: $code"
+        }
 }
 
 enum class AudioOutputMode {
@@ -90,7 +138,13 @@ data class IntercomUiState(
     val reconnectAttempt: Int = 0,
     val statusMessage: String? = null,
     val errorMessage: String? = null,
-    val remoteRiderLocations: Map<String, RiderLocation> = emptyMap()
+    val remoteRiderLocations: Map<String, RiderLocation> = emptyMap(),
+    val roomPin: String = IntercomPacketProtocol.generateRandomRoomPin(),
+    val rogerBeepEnabled: Boolean = true,
+    val volumeDownPttEnabled: Boolean = false,
+    val isLocalSosActive: Boolean = false,
+    val activeSignalBanner: ControlAlert? = null,
+    val activeSosAlert: ControlAlert? = null
 ) {
     val remoteRiders: List<RiderInfo>
         get() = connectedRiders.filter { !it.isLocalUser }
@@ -133,15 +187,88 @@ object IntercomPacketProtocol {
     const val PACKET_TYPE_GPS: Byte = 0x03
     const val AUDIO_HEADER_SIZE = 2
     const val HOST_SENDER_ID = 0
+    const val ROOM_SERVICE_PREFIX = "com.boncengtalk.room."
+    const val QR_PREFIX = "BONCENGTALK:"
+
+    fun generateRandomRoomPin(): String = (1000..9999).random().toString()
+
+    fun sanitizePin(raw: String): String = raw.filter { it.isDigit() }.take(4)
+
+    fun isValidPin(pin: String): Boolean = pin.length == 4 && pin.all { it.isDigit() }
+
+    fun buildServiceId(pin: String): String {
+        val clean = sanitizePin(pin)
+        return if (clean.length == 4) "$ROOM_SERVICE_PREFIX$clean" else "${ROOM_SERVICE_PREFIX}0000"
+    }
+
+    fun buildQrContent(pin: String): String = "$QR_PREFIX${sanitizePin(pin)}"
+
+    fun parseQrPin(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val trimmed = raw.trim()
+        val candidate = if (trimmed.startsWith(QR_PREFIX, ignoreCase = true)) {
+            trimmed.substring(QR_PREFIX.length)
+        } else {
+            trimmed
+        }
+        val digits = candidate.filter { it.isDigit() }
+        return if (digits.length == 4) digits else null
+    }
 
     fun isAudioPacket(bytes: ByteArray): Boolean =
         bytes.size > AUDIO_HEADER_SIZE && bytes[0] == PACKET_TYPE_AUDIO
 
+    /**
+     * Coexists cleanly with Control/Signal/SOS JSON packets sharing header 0x02:
+     * JSON packets always begin with '{' at byte 1; roster lines begin with a digit.
+     */
+    fun isControlPacket(bytes: ByteArray): Boolean =
+        bytes.size > 1 && bytes[0] == PACKET_TYPE_ROSTER && bytes[1].toInt().toChar() == '{'
+
     fun isRosterPacket(bytes: ByteArray): Boolean =
-        bytes.size > 1 && bytes[0] == PACKET_TYPE_ROSTER
+        bytes.size > 1 && bytes[0] == PACKET_TYPE_ROSTER && bytes[1].toInt().toChar() != '{'
 
     fun isGpsPacket(bytes: ByteArray): Boolean =
         bytes.size > 1 && bytes[0] == PACKET_TYPE_GPS
+
+    fun buildControlPacket(alert: ControlAlert): ByteArray {
+        val json = JSONObject().apply {
+            put("type", if (alert.isSos) "SOS" else "SIGNAL")
+            put("senderName", alert.senderName)
+            put("code", alert.code)
+            if (alert.lat != null && !alert.lat.isNaN()) put("lat", alert.lat) else put("lat", JSONObject.NULL)
+            if (alert.lng != null && !alert.lng.isNaN()) put("lng", alert.lng) else put("lng", JSONObject.NULL)
+            put("ts", alert.timestampMs)
+        }
+        val body = json.toString().toByteArray(Charsets.UTF_8)
+        val packet = ByteArray(1 + body.size)
+        packet[0] = PACKET_TYPE_ROSTER
+        System.arraycopy(body, 0, packet, 1, body.size)
+        return packet
+    }
+
+    fun parseControlPacket(bytes: ByteArray): ControlAlert? {
+        if (!isControlPacket(bytes)) return null
+        return runCatching {
+            val raw = String(bytes, 1, bytes.size - 1, Charsets.UTF_8)
+            val obj = JSONObject(raw)
+            val type = obj.optString("type").trim().uppercase()
+            if (type != "SIGNAL" && type != "SOS") return null
+            val senderName = obj.optString("senderName").trim().ifBlank { "Rider" }
+            val code = obj.optString("code").trim()
+            val lat = if (obj.isNull("lat")) null else obj.optDouble("lat", Double.NaN).takeUnless { it.isNaN() }
+            val lng = if (obj.isNull("lng")) null else obj.optDouble("lng", Double.NaN).takeUnless { it.isNaN() }
+            val ts = obj.optLong("ts", System.currentTimeMillis())
+            ControlAlert(
+                type = type,
+                senderName = senderName,
+                code = code,
+                lat = lat,
+                lng = lng,
+                timestampMs = ts
+            )
+        }.getOrNull()
+    }
 
     fun readSenderId(bytes: ByteArray): Int =
         if (bytes.size >= AUDIO_HEADER_SIZE) bytes[1].toInt() and 0xFF else 0

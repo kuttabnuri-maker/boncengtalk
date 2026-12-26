@@ -9,7 +9,9 @@ data class StoredIntercomSettings(
     val riderName: String = defaultDeviceDisplayName(),
     val voxThreshold: Float = 0.18f,
     val talkMode: TalkMode = TalkMode.ALWAYS_ON_VOX,
-    val audioOutputMode: AudioOutputMode = AudioOutputMode.AUTO_BLUETOOTH
+    val audioOutputMode: AudioOutputMode = AudioOutputMode.AUTO_BLUETOOTH,
+    val rogerBeepEnabled: Boolean = true,
+    val volumeDownPttEnabled: Boolean = false
 )
 
 /**
@@ -24,6 +26,8 @@ class IntercomPreferences(context: Context) {
         private const val KEY_VOX_THRESHOLD = "vox_threshold"
         private const val KEY_TALK_MODE = "talk_mode"
         private const val KEY_AUDIO_OUTPUT = "audio_output"
+        private const val KEY_ROGER_BEEP = "roger_beep_enabled"
+        private const val KEY_VOLUME_DOWN_PTT = "volume_down_ptt_enabled"
     }
 
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -50,7 +54,9 @@ class IntercomPreferences(context: Context) {
             riderName = savedName,
             voxThreshold = savedVox,
             talkMode = savedTalkMode,
-            audioOutputMode = savedAudioOutput
+            audioOutputMode = savedAudioOutput,
+            rogerBeepEnabled = prefs.getBoolean(KEY_ROGER_BEEP, true),
+            volumeDownPttEnabled = prefs.getBoolean(KEY_VOLUME_DOWN_PTT, false)
         )
     }
 
@@ -69,5 +75,13 @@ class IntercomPreferences(context: Context) {
 
     fun saveAudioOutputMode(mode: AudioOutputMode) {
         prefs.edit().putString(KEY_AUDIO_OUTPUT, mode.name).apply()
+    }
+
+    fun saveRogerBeepEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_ROGER_BEEP, enabled).apply()
+    }
+
+    fun saveVolumeDownPttEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_VOLUME_DOWN_PTT, enabled).apply()
     }
 }

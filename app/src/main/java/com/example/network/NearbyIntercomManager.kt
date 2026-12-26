@@ -64,6 +64,7 @@ class NearbyIntercomManager(
     private val strategy: Strategy = Strategy.P2P_STAR,
     private val onAudioChannelActiveChanged: (isActive: Boolean, localSenderId: Int) -> Unit,
     private val onIncomingAudioPacket: (senderId: Int, packetBytes: ByteArray) -> Unit,
+    private val onIncomingControlAlert: (alert: ControlAlert) -> Unit = {},
     private val onRemoteRiderRemoved: (senderId: Int) -> Unit,
     private val onFatalSessionError: (errorMessage: String) -> Unit = {}
 ) {
@@ -113,6 +114,7 @@ class NearbyIntercomManager(
     private var hasConnectedOnceInSession = false
     private var activeRole: IntercomRole = IntercomRole.NONE
     private var activeLocalName: String = defaultDeviceDisplayName()
+    private var activeServiceId: String = SERVICE_ID
     private var reconnectJob: Job? = null
     private var reconnectAttempts = 0
 
@@ -123,6 +125,7 @@ class NearbyIntercomManager(
 
             when {
                 IntercomPacketProtocol.isAudioPacket(bytes) -> handleIncomingAudioBytes(endpointId, bytes)
+                IntercomPacketProtocol.isControlPacket(bytes) -> handleIncomingControlBytes(endpointId, bytes)
                 IntercomPacketProtocol.isRosterPacket(bytes) -> handleIncomingRosterBytes(bytes)
                 IntercomPacketProtocol.isGpsPacket(bytes) -> handleIncomingGpsBytes(endpointId, bytes)
             }
@@ -243,7 +246,7 @@ class NearbyIntercomManager(
     private val endpointDiscoveryCallback = object : EndpointDiscoveryCallback() {
         override fun onEndpointFound(endpointId: String, info: DiscoveredEndpointInfo) {
             if (!shouldAutoReconnect.get()) return
-            if (info.serviceId != SERVICE_ID) return
+            if (info.serviceId != activeServiceId) return
             if (connectedHostEndpointId != null) return
 
             val hostName = info.endpointName.ifBlank { "Road Captain" }
@@ -275,10 +278,15 @@ class NearbyIntercomManager(
         }
     }
 
-    fun startAsHost(localName: String) {
+    fun startAsHost(localName: String, roomPin: String = "") {
         disconnectInternal(resetState = false)
         activeRole = IntercomRole.HOST_ROAD_CAPTAIN
         activeLocalName = localName.ifBlank { defaultDeviceDisplayName() }
+        activeServiceId = if (IntercomPacketProtocol.isValidPin(roomPin)) {
+            IntercomPacketProtocol.buildServiceId(roomPin)
+        } else {
+            SERVICE_ID
+        }
         hasConnectedOnceInSession = false
         shouldAutoReconnect.set(true)
         reconnectAttempts = 0
@@ -292,10 +300,15 @@ class NearbyIntercomManager(
         startAdvertisingInternal()
     }
 
-    fun startAsMember(localName: String) {
+    fun startAsMember(localName: String, roomPin: String = "") {
         disconnectInternal(resetState = false)
         activeRole = IntercomRole.MEMBER_RIDER
         activeLocalName = localName.ifBlank { defaultDeviceDisplayName() }
+        activeServiceId = if (IntercomPacketProtocol.isValidPin(roomPin)) {
+            IntercomPacketProtocol.buildServiceId(roomPin)
+        } else {
+            SERVICE_ID
+        }
         hasConnectedOnceInSession = false
         shouldAutoReconnect.set(true)
         reconnectAttempts = 0
@@ -306,6 +319,32 @@ class NearbyIntercomManager(
             return
         }
         startDiscoveryInternal()
+    }
+
+    /**
+     * Broadcasts a compact 0x02 JSON Control/Signal/SOS packet to the group.
+     * On Host: sends to all connected riders directly.
+     * On Member: sends to Host Road Captain, who relays it to everyone else.
+     */
+    fun sendControlAlert(alert: ControlAlert) {
+        val packet = IntercomPacketProtocol.buildControlPacket(
+            alert.copy(senderName = activeLocalName, timestampMs = System.currentTimeMillis())
+        )
+        when (activeRole) {
+            IntercomRole.HOST_ROAD_CAPTAIN -> {
+                val targets = hostConnectedRiders.keys.toList()
+                if (targets.isNotEmpty()) {
+                    connectionsClient.sendPayload(targets, Payload.fromBytes(packet))
+                }
+            }
+
+            IntercomRole.MEMBER_RIDER -> {
+                val hostId = connectedHostEndpointId ?: return
+                connectionsClient.sendPayload(hostId, Payload.fromBytes(packet))
+            }
+
+            IntercomRole.NONE -> Unit
+        }
     }
 
     /**
@@ -542,6 +581,29 @@ class NearbyIntercomManager(
         }
     }
 
+    private fun handleIncomingControlBytes(senderEndpointId: String, bytes: ByteArray) {
+        val parsed = IntercomPacketProtocol.parseControlPacket(bytes) ?: return
+        if (activeRole == IntercomRole.HOST_ROAD_CAPTAIN) {
+            val senderInfo = hostConnectedRiders[senderEndpointId]
+            val canonical = if (senderInfo != null && senderInfo.displayName.isNotBlank()) {
+                parsed.copy(senderName = senderInfo.displayName)
+            } else {
+                parsed
+            }
+            // 1. Trigger banner + TTS locally on Host
+            onIncomingControlAlert(canonical)
+
+            // 2. Smart Relay: forward 0x02 Signal/SOS JSON to all OTHER connected riders
+            val relayTargets = hostConnectedRiders.keys.filter { it != senderEndpointId }
+            if (relayTargets.isNotEmpty()) {
+                val relayedPacket = IntercomPacketProtocol.buildControlPacket(canonical)
+                connectionsClient.sendPayload(relayTargets, Payload.fromBytes(relayedPacket))
+            }
+        } else if (activeRole == IntercomRole.MEMBER_RIDER) {
+            onIncomingControlAlert(parsed)
+        }
+    }
+
     private fun handleIncomingRosterBytes(bytes: ByteArray) {
         if (activeRole != IntercomRole.MEMBER_RIDER) return
         val parsedRiders = IntercomPacketProtocol.parseRosterPacket(bytes, activeLocalName)
@@ -680,12 +742,12 @@ class NearbyIntercomManager(
 
         connectionsClient.startAdvertising(
             activeLocalName,
-            SERVICE_ID,
+            activeServiceId,
             connectionLifecycleCallback,
             options
         ).addOnSuccessListener {
             isAdvertisingActive.set(true)
-            Log.i(TAG, "P2P_STAR Advertising started as Host '$activeLocalName'")
+            Log.i(TAG, "P2P_STAR Advertising started as Host '$activeLocalName' (serviceId=$activeServiceId)")
             _networkState.update { it.copy(isAdvertisingOpen = true) }
         }.addOnFailureListener { e ->
             isAdvertisingActive.set(false)
@@ -716,11 +778,11 @@ class NearbyIntercomManager(
         }
 
         connectionsClient.startDiscovery(
-            SERVICE_ID,
+            activeServiceId,
             endpointDiscoveryCallback,
             options
         ).addOnSuccessListener {
-            Log.i(TAG, "P2P_STAR Discovery started for SERVICE_ID=$SERVICE_ID")
+            Log.i(TAG, "P2P_STAR Discovery started for SERVICE_ID=$activeServiceId")
         }.addOnFailureListener { e ->
             handleNearbyStartFailure(prefix = "Gagal mencari Road Captain", error = e)
         }
