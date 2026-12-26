@@ -83,8 +83,6 @@ import com.example.ui.components.HostQrPinDialog
 import com.example.ui.components.MemberJoinPinDialog
 import com.example.ui.components.QuickSignalsPanel
 import com.example.ui.components.RadarPulseVisual
-import com.example.ui.components.SignalBannerOverlay
-import com.example.ui.components.SosAlertDialog
 import com.example.ui.components.SosHoldButton
 import com.example.ui.components.TalkModeToggleBar
 import com.example.ui.permissions.PermissionGuideCard
@@ -165,11 +163,6 @@ fun IntercomScreen(
                 connectionStatus = uiState.connectionStatus,
                 signalQuality = uiState.primarySignalQuality,
                 batteryPercent = uiState.batteryPercent
-            )
-
-            SignalBannerOverlay(
-                alert = uiState.activeSignalBanner,
-                onDismiss = viewModel::dismissSignalBanner
             )
 
             AnimatedVisibility(visible = !uiState.errorMessage.isNullOrBlank()) {
@@ -256,14 +249,6 @@ fun IntercomScreen(
                 triggerRoleStart(IntercomRole.MEMBER_RIDER, enteredPin)
             },
             onDismiss = { showMemberJoinDialog = false }
-        )
-    }
-
-    val activeSos = uiState.activeSosAlert
-    if (activeSos != null) {
-        SosAlertDialog(
-            alert = activeSos,
-            onDismiss = viewModel::dismissSosAlert
         )
     }
 }

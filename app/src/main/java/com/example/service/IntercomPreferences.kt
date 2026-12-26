@@ -11,7 +11,8 @@ data class StoredIntercomSettings(
     val talkMode: TalkMode = TalkMode.ALWAYS_ON_VOX,
     val audioOutputMode: AudioOutputMode = AudioOutputMode.AUTO_BLUETOOTH,
     val rogerBeepEnabled: Boolean = true,
-    val volumeDownPttEnabled: Boolean = false
+    val volumeDownPttEnabled: Boolean = false,
+    val autoDuckingEnabled: Boolean = true
 )
 
 /**
@@ -28,6 +29,7 @@ class IntercomPreferences(context: Context) {
         private const val KEY_AUDIO_OUTPUT = "audio_output"
         private const val KEY_ROGER_BEEP = "roger_beep_enabled"
         private const val KEY_VOLUME_DOWN_PTT = "volume_down_ptt_enabled"
+        private const val KEY_AUTO_DUCKING = "auto_ducking_enabled"
     }
 
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -56,7 +58,8 @@ class IntercomPreferences(context: Context) {
             talkMode = savedTalkMode,
             audioOutputMode = savedAudioOutput,
             rogerBeepEnabled = prefs.getBoolean(KEY_ROGER_BEEP, true),
-            volumeDownPttEnabled = prefs.getBoolean(KEY_VOLUME_DOWN_PTT, false)
+            volumeDownPttEnabled = prefs.getBoolean(KEY_VOLUME_DOWN_PTT, false),
+            autoDuckingEnabled = prefs.getBoolean(KEY_AUTO_DUCKING, true)
         )
     }
 
@@ -83,5 +86,9 @@ class IntercomPreferences(context: Context) {
 
     fun saveVolumeDownPttEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_VOLUME_DOWN_PTT, enabled).apply()
+    }
+
+    fun saveAutoDuckingEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_DUCKING, enabled).apply()
     }
 }

@@ -893,9 +893,15 @@ fun SosAlertDialog(
         dismissButton = {
             TextButton(
                 onClick = onDismiss,
-                modifier = Modifier.height(48.dp)
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("sos_dismiss_button")
             ) {
-                Text("Tutup", color = Color.White, fontWeight = FontWeight.Bold)
+                Text(
+                    text = if (alert.senderName.contains("(Sim)")) "Tutup Tes" else "Tutup",
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
     )

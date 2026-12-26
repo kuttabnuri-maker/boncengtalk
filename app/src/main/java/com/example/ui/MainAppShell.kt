@@ -40,6 +40,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -61,6 +62,8 @@ import com.example.garage.GarageScreen
 import com.example.garage.GarageViewModel
 import com.example.recap.RouteCardStudioScreen
 import com.example.ui.components.AutoUpdateDialogHost
+import com.example.ui.components.SignalBannerOverlay
+import com.example.ui.components.SosAlertDialog
 import com.example.ui.theme.CockpitSurface
 import com.example.ui.theme.CockpitSurfaceBorder
 import com.example.ui.theme.CockpitSurfaceElevated
@@ -112,6 +115,10 @@ fun MainAppShell(
 ) {
     val intercomState by intercomViewModel.uiState.collectAsStateWithLifecycle()
     val updateState by intercomViewModel.updateState.collectAsStateWithLifecycle()
+    val loopbackState by intercomViewModel.loopbackState.collectAsStateWithLifecycle()
+    val pendingBackupPreview by intercomViewModel.pendingBackupPreview.collectAsStateWithLifecycle()
+    val utilityMessage by intercomViewModel.utilityMessage.collectAsStateWithLifecycle()
+    val isBackupBusy by intercomViewModel.isBackupBusy.collectAsStateWithLifecycle()
     val garageState by garageViewModel.garageState.collectAsStateWithLifecycle()
 
     var selectedTab by rememberSaveable { mutableStateOf(AppTab.KONVOI) }
@@ -154,6 +161,14 @@ fun MainAppShell(
             }
 
             else -> Unit
+        }
+    }
+
+    LaunchedEffect(utilityMessage) {
+        val msg = utilityMessage
+        if (!msg.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(msg)
+            intercomViewModel.consumeUtilityMessage()
         }
     }
 
@@ -290,17 +305,48 @@ fun MainAppShell(
                             uiState = intercomState,
                             appVersionName = intercomViewModel.appVersionName,
                             updateState = updateState,
+                            loopbackState = loopbackState,
+                            pendingBackupPreview = pendingBackupPreview,
+                            isBackupBusy = isBackupBusy,
                             onRiderNameChange = intercomViewModel::updateRiderName,
                             onSelectAudioOutput = intercomViewModel::selectAudioOutput,
                             onVoxThresholdChange = intercomViewModel::setVoxThreshold,
                             onRogerBeepChange = intercomViewModel::setRogerBeepEnabled,
                             onVolumeDownPttChange = intercomViewModel::setVolumeDownPttEnabled,
+                            onAutoDuckingChange = intercomViewModel::setAutoDuckingEnabled,
+                            onExportBackup = intercomViewModel::exportBackupToUri,
+                            onInspectBackup = intercomViewModel::inspectBackupFromUri,
+                            onConfirmRestore = intercomViewModel::confirmRestoreBackup,
+                            onDismissBackupPreview = intercomViewModel::dismissBackupPreview,
+                            onSelectLoopbackMode = intercomViewModel::selectLoopbackMode,
+                            onStartLoopback = intercomViewModel::startLoopbackTest,
+                            onStopLoopback = intercomViewModel::stopLoopbackTest,
+                            onSetRiderSimulation = intercomViewModel::setRiderSimulationEnabled,
+                            onTestQuickSignalTts = intercomViewModel::triggerTestQuickSignalTts,
+                            onTestSosAlert = intercomViewModel::triggerTestSosAlert,
                             onCheckUpdateManually = intercomViewModel::checkUpdateManually
                         )
                     }
                 }
+
+                // Global Quick Signal Banner visible across Konvoi, Kokpit, Garasi, and Setelan
+                SignalBannerOverlay(
+                    alert = intercomState.activeSignalBanner,
+                    onDismiss = intercomViewModel::dismissSignalBanner,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                )
             }
         }
+    }
+
+    val activeSos = intercomState.activeSosAlert
+    if (activeSos != null) {
+        SosAlertDialog(
+            alert = activeSos,
+            onDismiss = intercomViewModel::dismissSosAlert
+        )
     }
 
     AutoUpdateDialogHost(

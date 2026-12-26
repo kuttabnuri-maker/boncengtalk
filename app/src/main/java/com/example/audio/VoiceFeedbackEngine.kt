@@ -106,8 +106,11 @@ class VoiceFeedbackEngine(context: Context) : TextToSpeech.OnInitListener {
         }
     }
 
+    private val duckingController = AudioDuckingController.getInstance(appContext)
+
     fun playSosWarningBeep() {
         if (isReleased) return
+        duckingController.pulseAlertDuck(2_200L)
         toneScope.launch {
             playPcmOneShot(sosAlertPcm)
         }
@@ -121,6 +124,8 @@ class VoiceFeedbackEngine(context: Context) : TextToSpeech.OnInitListener {
             return
         }
         runCatching {
+            val estimatedDurationMs = (text.length * 75L).coerceIn(2_400L, 6_500L)
+            duckingController.pulseAlertDuck(estimatedDurationMs)
             val queueMode = if (flushQueue) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
             engine.speak(text, queueMode, null, "bonceng_${System.currentTimeMillis()}")
         }.onFailure { err ->

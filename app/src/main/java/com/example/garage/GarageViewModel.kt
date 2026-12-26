@@ -12,7 +12,7 @@ import kotlinx.coroutines.launch
 class GarageViewModel(application: Application) : AndroidViewModel(application) {
 
     private val appContext = application.applicationContext
-    private val repository = GarageRepository(appContext)
+    private val repository = GarageRepository.getInstance(appContext)
 
     val garageState: StateFlow<GarageState> = repository.state
     val isLoaded: StateFlow<Boolean> = repository.isLoaded

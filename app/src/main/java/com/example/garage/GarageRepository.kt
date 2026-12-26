@@ -22,10 +22,19 @@ class GarageRepository(context: Context) {
 
     companion object {
         private const val TAG = "BoncengGarageRepo"
-        private const val FILE_NAME = "boncengtalk_garage.json"
+        const val FILE_NAME = "boncengtalk_garage.json"
         private const val KEY_ACTIVE_VEHICLE_ID = "activeVehicleId"
         private const val KEY_VEHICLES = "vehicles"
         private const val KEY_SERVICE_RECORDS = "serviceRecords"
+
+        @Volatile
+        private var instance: GarageRepository? = null
+
+        fun getInstance(context: Context): GarageRepository {
+            return instance ?: synchronized(this) {
+                instance ?: GarageRepository(context.applicationContext).also { instance = it }
+            }
+        }
     }
 
     private val garageFile = File(context.applicationContext.filesDir, FILE_NAME)
@@ -46,6 +55,8 @@ class GarageRepository(context: Context) {
         _state.value = loadedState
         _isLoaded.value = true
     }
+
+    suspend fun reload() = load()
 
     suspend fun addVehicle(
         name: String,

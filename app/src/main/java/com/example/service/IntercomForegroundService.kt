@@ -28,8 +28,10 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.audio.AudioDuckingController
 import com.example.audio.AudioRouter
 import com.example.audio.AudioStreamEngine
+import com.example.audio.DuckingSource
 import com.example.audio.VoiceFeedbackEngine
 import com.example.cockpit.RideTrackerEngine
 import com.example.cockpit.RiderLocation
@@ -95,6 +97,7 @@ class IntercomForegroundService : Service() {
         const val ACTION_TRIGGER_SOS = "com.example.action.TRIGGER_SOS"
         const val ACTION_CANCEL_SOS = "com.example.action.CANCEL_SOS"
         const val ACTION_SET_ROGER_BEEP = "com.example.action.SET_ROGER_BEEP"
+        const val ACTION_SET_AUTO_DUCKING = "com.example.action.SET_AUTO_DUCKING"
         const val ACTION_DISCONNECT = "com.example.action.DISCONNECT"
 
         const val EXTRA_DEVICE_NAME = "extra_device_name"
@@ -105,6 +108,7 @@ class IntercomForegroundService : Service() {
         const val EXTRA_AUDIO_OUTPUT = "extra_audio_output"
         const val EXTRA_SIGNAL_CODE = "extra_signal_code"
         const val EXTRA_ROGER_BEEP = "extra_roger_beep"
+        const val EXTRA_AUTO_DUCKING = "extra_auto_ducking"
 
         fun createStartHostIntent(context: Context, riderName: String, roomPin: String): Intent =
             Intent(context, IntercomForegroundService::class.java).apply {
@@ -140,6 +144,7 @@ class IntercomForegroundService : Service() {
 
     private lateinit var audioRouter: AudioRouter
     private lateinit var audioEngine: AudioStreamEngine
+    private lateinit var duckingController: AudioDuckingController
     private lateinit var voiceFeedback: VoiceFeedbackEngine
     private lateinit var nearbyManager: NearbyIntercomManager
     private lateinit var notificationManager: NotificationManager
@@ -168,6 +173,7 @@ class IntercomForegroundService : Service() {
 
         audioRouter = AudioRouter(this)
         audioEngine = AudioStreamEngine()
+        duckingController = AudioDuckingController.getInstance(this)
         voiceFeedback = VoiceFeedbackEngine(this)
         rideTracker = RideTrackerEngine.getInstance(this)
         nearbyManager = NearbyIntercomManager(
@@ -217,6 +223,7 @@ class IntercomForegroundService : Service() {
         observeComponents()
 
         val current = IntercomServiceStateHolder.state.value
+        duckingController.setEnabled(current.autoDuckingEnabled)
         audioEngine.setMuted(current.isMuted)
         audioEngine.setTalkMode(current.talkMode)
         audioEngine.setVoxThreshold(current.voxThreshold)
@@ -285,6 +292,12 @@ class IntercomForegroundService : Service() {
                 IntercomServiceStateHolder.updateState { it.copy(rogerBeepEnabled = enabled) }
             }
 
+            ACTION_SET_AUTO_DUCKING -> {
+                val enabled = intent.getBooleanExtra(EXTRA_AUTO_DUCKING, true)
+                duckingController.setEnabled(enabled)
+                IntercomServiceStateHolder.updateState { it.copy(autoDuckingEnabled = enabled) }
+            }
+
             ACTION_DISCONNECT -> stopSessionAndService()
         }
 
@@ -297,6 +310,8 @@ class IntercomForegroundService : Service() {
         releaseMediaSession()
         serviceScope.cancel()
         audioEngine.stopAll()
+        duckingController.setSourceActive(DuckingSource.INCOMING_AUDIO, false)
+        duckingController.setSourceActive(DuckingSource.LOCAL_TX, false)
         voiceFeedback.release()
         nearbyManager.release()
         audioRouter.deactivateCommunicationSession()
@@ -441,6 +456,8 @@ class IntercomForegroundService : Service() {
         signalBannerJob?.cancel()
         releaseMediaSession()
         audioEngine.stopAll()
+        duckingController.setSourceActive(DuckingSource.INCOMING_AUDIO, false)
+        duckingController.setSourceActive(DuckingSource.LOCAL_TX, false)
         nearbyManager.disconnect(userInitiated = true)
         audioRouter.deactivateCommunicationSession()
         releaseWakeLock()
@@ -610,6 +627,10 @@ class IntercomForegroundService : Service() {
                     }
                     rider.copy(isSpeaking = speakingNow)
                 }
+
+                val anyRemoteSpeaking = speakingIds.isNotEmpty()
+                duckingController.setSourceActive(DuckingSource.INCOMING_AUDIO, anyRemoteSpeaking)
+                duckingController.setSourceActive(DuckingSource.LOCAL_TX, localTx)
 
                 IntercomServiceStateHolder.state.value.copy(
                     role = if (network.status == ConnectionStatus.IDLE) IntercomRole.NONE else network.role,

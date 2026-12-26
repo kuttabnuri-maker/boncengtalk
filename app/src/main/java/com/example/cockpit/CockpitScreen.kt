@@ -140,8 +140,19 @@ fun CockpitScreen(
         }
     }
 
-    val remoteLocations = remember(intercomState.remoteRiderLocations) {
-        intercomState.remoteRiderLocations.values.toList()
+    val remoteLocations = remember(intercomState.effectiveRiderLocations) {
+        intercomState.effectiveRiderLocations.values.toList()
+    }
+
+    val radarGpsState = remember(gps, intercomState.isSimulatingRiders) {
+        if (intercomState.isSimulatingRiders && (gps.lat == null || gps.lng == null)) {
+            gps.copy(
+                lat = RiderSimulationController.DEFAULT_CENTER_LAT,
+                lng = RiderSimulationController.DEFAULT_CENTER_LNG
+            )
+        } else {
+            gps
+        }
     }
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -162,6 +173,26 @@ fun CockpitScreen(
                 onToggleMute = onToggleMute,
                 onOpenGarage = onOpenGarage
             )
+
+            // Simulation indicator pill when 1-phone Radar simulation is active
+            if (intercomState.isSimulatingRiders) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("cockpit_simulation_banner"),
+                    shape = MaterialTheme.shapes.small,
+                    color = RiderAmberContainer,
+                    border = BorderStroke(1.dp, RiderAmber)
+                ) {
+                    Text(
+                        text = "MODE SIMULASI AKTIF • Budi (Sim) & Siti (Sim) di Radar",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = RiderAmber,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
+            }
 
             // Location permission or disabled GPS alert banner
             if (!gps.hasPermission) {
@@ -246,7 +277,7 @@ fun CockpitScreen(
 
             // Offline Circular Rider Radar Canvas
             RiderRadarSection(
-                gpsState = gps,
+                gpsState = radarGpsState,
                 remoteLocations = remoteLocations,
                 zoom = radarZoom,
                 orientation = radarOrientation,

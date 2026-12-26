@@ -142,10 +142,16 @@ data class IntercomUiState(
     val roomPin: String = IntercomPacketProtocol.generateRandomRoomPin(),
     val rogerBeepEnabled: Boolean = true,
     val volumeDownPttEnabled: Boolean = false,
+    val autoDuckingEnabled: Boolean = true,
     val isLocalSosActive: Boolean = false,
     val activeSignalBanner: ControlAlert? = null,
-    val activeSosAlert: ControlAlert? = null
+    val activeSosAlert: ControlAlert? = null,
+    val isSimulatingRiders: Boolean = false,
+    val simulatedRiderLocations: Map<String, RiderLocation> = emptyMap()
 ) {
+    val effectiveRiderLocations: Map<String, RiderLocation>
+        get() = if (isConnected) remoteRiderLocations else simulatedRiderLocations
+
     val remoteRiders: List<RiderInfo>
         get() = connectedRiders.filter { !it.isLocalUser }
 

@@ -4,10 +4,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.media.AudioAttributes
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
-import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
@@ -44,7 +42,6 @@ class AudioRouter(private val context: Context) {
     private var isSessionActive = false
 
     private var desiredMode: AudioOutputMode = AudioOutputMode.AUTO_BLUETOOTH
-    private var audioFocusRequest: AudioFocusRequest? = null
     private var isReceiverRegistered = false
     private var isDeviceCallbackRegistered = false
     private var isCommListenerRegistered = false
@@ -137,7 +134,6 @@ class AudioRouter(private val context: Context) {
     fun activateCommunicationSession() {
         isSessionActive = true
         startMonitoring()
-        requestCommunicationAudioFocus()
         audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
         applyRoute(desiredMode)
     }
@@ -155,7 +151,6 @@ class AudioRouter(private val context: Context) {
             }
         }
         audioManager.mode = AudioManager.MODE_NORMAL
-        abandonCommunicationAudioFocus()
         publishCurrentDeviceState(scoConnectedOverride = false)
     }
 
@@ -427,30 +422,5 @@ class AudioRouter(private val context: Context) {
             runCatching { audioManager.removeOnCommunicationDeviceChangedListener(listener) }
             isCommListenerRegistered = false
         }
-    }
-
-    private fun requestCommunicationAudioFocus() {
-        val attributes = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-            .build()
-
-        val focusReq = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
-            .setAudioAttributes(attributes)
-            .setAcceptsDelayedFocusGain(false)
-            .setOnAudioFocusChangeListener { change ->
-                Log.d(TAG, "Audio focus changed: $change")
-            }
-            .build()
-
-        audioFocusRequest = focusReq
-        audioManager.requestAudioFocus(focusReq)
-    }
-
-    private fun abandonCommunicationAudioFocus() {
-        audioFocusRequest?.let { req ->
-            runCatching { audioManager.abandonAudioFocusRequest(req) }
-        }
-        audioFocusRequest = null
     }
 }

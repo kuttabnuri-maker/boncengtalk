@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SportsMotorsports
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.VolumeDown
+import androidx.compose.material.icons.rounded.VolumeMute
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -46,9 +47,16 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.audio.LoopbackMode
+import com.example.audio.LoopbackState
+import com.example.backup.BackupPreview
+import com.example.backup.RestoreMode
 import com.example.network.AudioOutputMode
 import com.example.network.IntercomUiState
 import com.example.ui.components.AudioRouteSelectorCard
+import com.example.ui.components.BackupRestoreCard
+import com.example.ui.components.RestoreConfirmationDialog
+import com.example.ui.components.SelfTestToolsCard
 import com.example.ui.components.VoxWindFilterCard
 import com.example.ui.theme.BoncengerCyan
 import com.example.ui.theme.CockpitSurfaceBorder
@@ -74,11 +82,25 @@ fun SettingsScreen(
     uiState: IntercomUiState,
     appVersionName: String,
     updateState: UpdateState,
+    loopbackState: LoopbackState = LoopbackState(),
+    pendingBackupPreview: BackupPreview? = null,
+    isBackupBusy: Boolean = false,
     onRiderNameChange: (String) -> Unit,
     onSelectAudioOutput: (AudioOutputMode) -> Unit,
     onVoxThresholdChange: (Float) -> Unit,
     onRogerBeepChange: (Boolean) -> Unit = {},
     onVolumeDownPttChange: (Boolean) -> Unit = {},
+    onAutoDuckingChange: (Boolean) -> Unit = {},
+    onExportBackup: (Uri) -> Unit = {},
+    onInspectBackup: (Uri) -> Unit = {},
+    onConfirmRestore: (RestoreMode) -> Unit = {},
+    onDismissBackupPreview: () -> Unit = {},
+    onSelectLoopbackMode: (LoopbackMode) -> Unit = {},
+    onStartLoopback: (LoopbackMode) -> Unit = {},
+    onStopLoopback: () -> Unit = {},
+    onSetRiderSimulation: (Boolean) -> Unit = {},
+    onTestQuickSignalTts: () -> Unit = {},
+    onTestSosAlert: () -> Unit = {},
     onCheckUpdateManually: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -215,6 +237,16 @@ fun SettingsScreen(
                         checked = uiState.volumeDownPttEnabled,
                         testTag = "settings_volume_ptt_switch",
                         onCheckedChange = onVolumeDownPttChange
+                    )
+
+                    SettingsToggleRow(
+                        icon = Icons.Rounded.VolumeMute,
+                        iconTint = BoncengerCyan,
+                        title = "Auto-Ducking (Kecilkan Musik/Maps)",
+                        description = "Otomatis mengecilkan volume Spotify/Google Maps saat ada suara interkom, TTS, atau tes mic.",
+                        checked = uiState.autoDuckingEnabled,
+                        testTag = "settings_auto_ducking_switch",
+                        onCheckedChange = onAutoDuckingChange
                     )
                 }
             }
@@ -366,8 +398,38 @@ fun SettingsScreen(
                 }
             }
 
+            // Offline Backup & Restore JSON (SAF)
+            BackupRestoreCard(
+                isBusy = isBackupBusy,
+                onExportBackup = onExportBackup,
+                onInspectBackup = onInspectBackup
+            )
+
+            // Collapsible 1-Phone Self-Test Tools (Mic Loopback G.711 + Rider Simulation + TTS/SOS)
+            SelfTestToolsCard(
+                loopbackState = loopbackState,
+                voxThreshold = uiState.voxThreshold,
+                isSessionActive = uiState.isSessionActive,
+                isConnected = uiState.isConnected,
+                isSimulatingRiders = uiState.isSimulatingRiders,
+                onSelectLoopbackMode = onSelectLoopbackMode,
+                onStartLoopback = onStartLoopback,
+                onStopLoopback = onStopLoopback,
+                onSetRiderSimulation = onSetRiderSimulation,
+                onTestQuickSignalTts = onTestQuickSignalTts,
+                onTestSosAlert = onTestSosAlert
+            )
+
             Spacer(modifier = Modifier.height(8.dp))
         }
+    }
+
+    if (pendingBackupPreview != null) {
+        RestoreConfirmationDialog(
+            preview = pendingBackupPreview,
+            onConfirm = onConfirmRestore,
+            onDismiss = onDismissBackupPreview
+        )
     }
 }
 

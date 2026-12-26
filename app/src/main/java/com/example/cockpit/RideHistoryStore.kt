@@ -22,7 +22,7 @@ class RideHistoryStore(context: Context) {
 
     companion object {
         private const val TAG = "BoncengRideHistory"
-        private const val FILE_NAME = "boncengtalk_rides.json"
+        const val FILE_NAME = "boncengtalk_rides.json"
         private const val KEY_RIDES = "rides"
 
         @Volatile
@@ -51,6 +51,8 @@ class RideHistoryStore(context: Context) {
         _rides.value = loaded.sortedByDescending { it.startTimeMillis }
         _isLoaded.value = true
     }
+
+    suspend fun reload() = load()
 
     suspend fun saveRide(session: RideSession) {
         mutateAndPersist { current ->
