@@ -35,7 +35,7 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Prepare signing keystore (Release or Debug fallback)
+      - name: Prepare consistent signing keystore (Release Secret or Repo debug.keystore.base64)
         id: signing
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -45,19 +45,25 @@ jobs:
         run: |
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
             echo "Release keystore secret detected; decoding release.jks..."
-            echo "$KEYSTORE_BASE64" | base64 --decode > release.jks
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > release.jks
             if [ -n "$KEY_ALIAS" ] && [ "$KEY_ALIAS" != "upload" ]; then
-              keytool -changealias \
+              keytool -changealias -noprompt \
                 -keystore release.jks \
                 -storepass "$KEYSTORE_PASSWORD" \
                 -alias "$KEY_ALIAS" \
                 -destalias upload \
                 -keypass "$KEY_PASSWORD"
             fi
+            echo "Signing certificate fingerprint (release):"
+            keytool -list -v -keystore release.jks -storepass "$KEYSTORE_PASSWORD" -alias upload | grep -E "SHA256:|Alias name:" || true
             echo "mode=release" >> "$GITHUB_OUTPUT"
           else
-            echo "KEYSTORE_BASE64 secret not configured; falling back to debug signing..."
-            if [ ! -f debug.keystore ]; then
+            echo "KEYSTORE_BASE64 secret not configured; reusing persistent debug keystore so updates install cleanly without signature conflict..."
+            if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
+              echo "Decoding committed debug.keystore.base64 -> debug.keystore"
+              tr -d '\r\n ' < debug.keystore.base64 | base64 --decode > debug.keystore
+            elif [ ! -f debug.keystore ]; then
+              echo "::warning::debug.keystore.base64 not found! Generating temporary debug.keystore (subsequent updates may conflict unless KEYSTORE_BASE64 is configured)."
               keytool -genkey -v \
                 -keystore debug.keystore \
                 -storepass android \
@@ -68,6 +74,8 @@ jobs:
                 -validity 10000 \
                 -dname "CN=Android Debug,O=Android,C=US"
             fi
+            echo "Signing certificate fingerprint (debug):"
+            keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA256:|Alias name:" || true
             echo "mode=debug" >> "$GITHUB_OUTPUT"
           fi
 
@@ -101,14 +109,15 @@ jobs:
       - name: Collect release notes from latest commit
         id: notes
         run: |
+          DELIM="EOF_NOTES_$(date +%s)"
           COMMIT_MSG=$(git log -1 --pretty=%B)
           {
-            echo "body<<EOF"
+            echo "body<<${DELIM}"
             echo "Pembaruan BoncengTalk v${{ steps.version.outputs.name }} (Build #${{ github.run_number }})"
             echo ""
             echo "Perubahan terbaru:"
             echo "${COMMIT_MSG}"
-            echo "EOF"
+            echo "${DELIM}"
           } >> "$GITHUB_OUTPUT"
 
       - name: Upload APK Workflow Artifact

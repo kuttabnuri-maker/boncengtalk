@@ -16,13 +16,10 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -32,7 +29,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BluetoothSearching
 import androidx.compose.material.icons.rounded.CallEnd
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Podcasts
@@ -42,18 +41,12 @@ import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Snackbar
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -63,7 +56,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -71,10 +63,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.network.AudioOutputMode
@@ -82,23 +72,20 @@ import com.example.network.ConnectionStatus
 import com.example.network.IntercomRole
 import com.example.network.IntercomUiState
 import com.example.network.TalkMode
-import com.example.ui.components.AppVersionUpdatePill
 import com.example.ui.components.AudioRouteSelectorCard
-import com.example.ui.components.AutoUpdateDialogHost
 import com.example.ui.components.CockpitStatusHeader
 import com.example.ui.components.ConnectedRidersCard
 import com.example.ui.components.GiantVoiceControlButton
 import com.example.ui.components.RadarPulseVisual
 import com.example.ui.components.TalkModeToggleBar
-import com.example.ui.components.VoxWindFilterCard
 import com.example.ui.permissions.PermissionGuideCard
 import com.example.ui.permissions.rememberIntercomPermissionController
 import com.example.ui.theme.BoncengerCyan
 import com.example.ui.theme.BoncengerCyanContainer
 import com.example.ui.theme.CockpitSurfaceBorder
 import com.example.ui.theme.CockpitSurfaceElevated
-import com.example.ui.theme.CockpitVoid
 import com.example.ui.theme.LiveEmerald
+import com.example.ui.theme.LiveEmeraldContainer
 import com.example.ui.theme.MuteCrimson
 import com.example.ui.theme.MuteCrimsonContainer
 import com.example.ui.theme.OnAccentDark
@@ -106,51 +93,16 @@ import com.example.ui.theme.RiderAmber
 import com.example.ui.theme.RiderAmberContainer
 import com.example.ui.theme.TextHighContrast
 import com.example.ui.theme.TextSecondary
-import com.example.update.UpdateState
 import kotlinx.coroutines.delay
 
 @Composable
 fun IntercomScreen(
     viewModel: IntercomViewModel,
+    onOpenSettings: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
-    val snackbarHostState = remember { SnackbarHostState() }
-    val lifecycleOwner = LocalLifecycleOwner.current
     var pendingRoleAction by remember { mutableStateOf<IntercomRole?>(null) }
-
-    // Resume APK installation automatically when user returns from Unknown Sources settings
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                viewModel.resumePendingUpdateInstallIfPermitted()
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-
-    // Show brief Snackbar feedback only for manual update checks (UpToDate / Offline / Error)
-    LaunchedEffect(updateState) {
-        when (val state = updateState) {
-            is UpdateState.UpToDate -> {
-                if (state.isManual) {
-                    snackbarHostState.showSnackbar("Sudah versi terbaru (v${state.currentVersion})")
-                    viewModel.dismissUpdateDialog()
-                }
-            }
-
-            is UpdateState.Error -> {
-                if (state.isManual) {
-                    snackbarHostState.showSnackbar(state.message)
-                    viewModel.dismissUpdateDialog()
-                }
-            }
-
-            else -> Unit
-        }
-    }
 
     val permissionController = rememberIntercomPermissionController(
         onAllCriticalGranted = {
@@ -177,124 +129,77 @@ fun IntercomScreen(
         }
     }
 
-    Scaffold(
-        modifier = modifier.fillMaxSize(),
-        containerColor = CockpitVoid,
-        contentWindowInsets = WindowInsets.safeDrawing,
-        snackbarHost = {
-            SnackbarHost(hostState = snackbarHostState) { data ->
-                Snackbar(
-                    snackbarData = data,
-                    containerColor = CockpitSurfaceElevated,
-                    contentColor = TextHighContrast
-                )
-            }
-        }
-    ) { innerPadding ->
-        BoxWithConstraints(
+    BoxWithConstraints(
+        modifier = modifier.fillMaxSize()
+    ) {
+        val isWideScreen = maxWidth >= 680.dp
+
+        Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            CockpitVoid,
-                            Color(0xFF0C121A),
-                            CockpitVoid
-                        )
-                    )
-                )
-                .padding(innerPadding)
-                .navigationBarsPadding()
+                .widthIn(max = if (isWideScreen) 920.dp else 600.dp)
+                .align(Alignment.TopCenter)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            val isWideScreen = maxWidth >= 680.dp
+            CockpitStatusHeader(
+                connectionStatus = uiState.connectionStatus,
+                signalQuality = uiState.primarySignalQuality,
+                batteryPercent = uiState.batteryPercent
+            )
 
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .widthIn(max = if (isWideScreen) 920.dp else 600.dp)
-                    .align(Alignment.TopCenter)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                CockpitStatusHeader(
-                    connectionStatus = uiState.connectionStatus,
-                    signalQuality = uiState.primarySignalQuality,
-                    batteryPercent = uiState.batteryPercent
+            AnimatedVisibility(visible = !uiState.errorMessage.isNullOrBlank()) {
+                RadioErrorBanner(
+                    message = uiState.errorMessage.orEmpty(),
+                    onDismiss = viewModel::dismissError
                 )
-
-                AnimatedVisibility(visible = !uiState.errorMessage.isNullOrBlank()) {
-                    RadioErrorBanner(
-                        message = uiState.errorMessage.orEmpty(),
-                        onDismiss = viewModel::dismissError
-                    )
-                }
-
-                if (!permissionController.allCriticalGranted && !uiState.isSessionActive) {
-                    PermissionGuideCard(controller = permissionController)
-                }
-
-                AnimatedContent(
-                    targetState = when (uiState.connectionStatus) {
-                        ConnectionStatus.IDLE -> CockpitStage.STANDBY
-                        ConnectionStatus.CONNECTED -> CockpitStage.CONNECTED
-                        else -> CockpitStage.SEARCHING
-                    },
-                    transitionSpec = { fadeIn() togetherWith fadeOut() },
-                    label = "cockpit_stage"
-                ) { stage ->
-                    when (stage) {
-                        CockpitStage.STANDBY -> StandbyCockpitContent(
-                            uiState = uiState,
-                            onRiderNameChange = viewModel::updateRiderName,
-                            onStartHost = { triggerRoleStart(IntercomRole.HOST_ROAD_CAPTAIN) },
-                            onStartMember = { triggerRoleStart(IntercomRole.MEMBER_RIDER) },
-                            onSelectAudioOutput = viewModel::selectAudioOutput
-                        )
-
-                        CockpitStage.SEARCHING -> SearchingCockpitContent(
-                            uiState = uiState,
-                            onSelectAudioOutput = viewModel::selectAudioOutput,
-                            onCancel = viewModel::disconnect
-                        )
-
-                        CockpitStage.CONNECTED -> ConnectedCockpitContent(
-                            uiState = uiState,
-                            isWideScreen = isWideScreen,
-                            onToggleMute = viewModel::toggleMute,
-                            onTalkModeChange = viewModel::setTalkMode,
-                            onPttChanged = viewModel::setPttPressed,
-                            onVoxThresholdChange = viewModel::setVoxThreshold,
-                            onSelectAudioOutput = viewModel::selectAudioOutput,
-                            onDisconnect = viewModel::disconnect
-                        )
-                    }
-                }
-
-                // Version label + manual "Cek Update" button tucked cleanly at bottom-right corner
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    AppVersionUpdatePill(
-                        versionName = viewModel.appVersionName,
-                        isChecking = updateState is UpdateState.Checking,
-                        onCheckUpdate = viewModel::checkUpdateManually
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(6.dp))
             }
+
+            if (!permissionController.allCriticalGranted && !uiState.isSessionActive) {
+                PermissionGuideCard(controller = permissionController)
+            }
+
+            AnimatedContent(
+                targetState = when (uiState.connectionStatus) {
+                    ConnectionStatus.IDLE -> CockpitStage.STANDBY
+                    ConnectionStatus.CONNECTED -> CockpitStage.CONNECTED
+                    else -> CockpitStage.SEARCHING
+                },
+                transitionSpec = { fadeIn() togetherWith fadeOut() },
+                label = "cockpit_stage"
+            ) { stage ->
+                when (stage) {
+                    CockpitStage.STANDBY -> StandbyCockpitContent(
+                        uiState = uiState,
+                        onOpenSettings = onOpenSettings,
+                        onStartHost = { triggerRoleStart(IntercomRole.HOST_ROAD_CAPTAIN) },
+                        onStartMember = { triggerRoleStart(IntercomRole.MEMBER_RIDER) },
+                        onSelectAudioOutput = viewModel::selectAudioOutput
+                    )
+
+                    CockpitStage.SEARCHING -> SearchingCockpitContent(
+                        uiState = uiState,
+                        onSelectAudioOutput = viewModel::selectAudioOutput,
+                        onCancel = viewModel::disconnect
+                    )
+
+                    CockpitStage.CONNECTED -> ConnectedCockpitContent(
+                        uiState = uiState,
+                        isWideScreen = isWideScreen,
+                        onToggleMute = viewModel::toggleMute,
+                        onTalkModeChange = viewModel::setTalkMode,
+                        onPttChanged = viewModel::setPttPressed,
+                        onOpenSettings = onOpenSettings,
+                        onSelectAudioOutput = viewModel::selectAudioOutput,
+                        onDisconnect = viewModel::disconnect
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
         }
     }
-
-    AutoUpdateDialogHost(
-        updateState = updateState,
-        onStartDownload = viewModel::startUpdateDownload,
-        onOpenUnknownSources = viewModel::openUnknownSourcesSettings,
-        onDismiss = viewModel::dismissUpdateDialog
-    )
 }
 
 private enum class CockpitStage {
@@ -330,16 +235,17 @@ private fun RadioErrorBanner(
                     color = TextHighContrast,
                     modifier = Modifier.weight(1f)
                 )
-                Spacer(modifier = Modifier.width(8.dp))
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = "Tutup pesan error",
-                    tint = TextSecondary,
-                    modifier = Modifier
-                        .size(22.dp)
-                        .clickable(onClick = onDismiss)
-                        .testTag("dismiss_error_button")
-                )
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("dismiss_error_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Tutup pesan error",
+                        tint = TextSecondary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
             }
 
             Row(
@@ -399,64 +305,79 @@ private fun RadioErrorBanner(
 @Composable
 private fun StandbyCockpitContent(
     uiState: IntercomUiState,
-    onRiderNameChange: (String) -> Unit,
+    onOpenSettings: () -> Unit,
     onStartHost: () -> Unit,
     onStartMember: () -> Unit,
     onSelectAudioOutput: (AudioOutputMode) -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        // Inline Rider Name input saved automatically to SharedPreferences
+        // Compact tappable Rider Name pill linking cleanly to Setelan tab
         Surface(
-            modifier = Modifier.fillMaxWidth(),
+            onClick = onOpenSettings,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("rider_name_pill_button"),
             shape = MaterialTheme.shapes.large,
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, CockpitSurfaceBorder)
         ) {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(LiveEmeraldContainer),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SportsMotorsports,
+                            contentDescription = stringResource(R.string.rider_name_label),
+                            tint = LiveEmerald,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = stringResource(R.string.rider_name_label).uppercase(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary
+                        )
+                        Text(
+                            text = uiState.localDeviceName.ifBlank { "Atur Nama Rider" },
+                            style = MaterialTheme.typography.titleMedium,
+                            color = TextHighContrast,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "Ubah",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = LiveEmerald
+                    )
                     Icon(
-                        imageVector = Icons.Rounded.SportsMotorsports,
-                        contentDescription = stringResource(R.string.rider_name_label),
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = "Buka Setelan",
                         tint = LiveEmerald,
                         modifier = Modifier.size(20.dp)
                     )
-                    Text(
-                        text = stringResource(R.string.rider_name_label).uppercase(),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = TextSecondary
-                    )
                 }
-
-                OutlinedTextField(
-                    value = uiState.localDeviceName,
-                    onValueChange = onRiderNameChange,
-                    singleLine = true,
-                    placeholder = {
-                        Text(
-                            text = stringResource(R.string.rider_name_placeholder),
-                            color = TextSecondary.copy(alpha = 0.65f)
-                        )
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("rider_name_input"),
-                    shape = MaterialTheme.shapes.small,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = LiveEmerald,
-                        unfocusedBorderColor = CockpitSurfaceBorder,
-                        focusedContainerColor = CockpitSurfaceElevated,
-                        unfocusedContainerColor = CockpitSurfaceElevated,
-                        focusedTextColor = TextHighContrast,
-                        unfocusedTextColor = TextHighContrast,
-                        cursorColor = LiveEmerald
-                    )
-                )
             }
         }
 
@@ -693,7 +614,7 @@ private fun ConnectedCockpitContent(
     onToggleMute: () -> Unit,
     onTalkModeChange: (TalkMode) -> Unit,
     onPttChanged: (Boolean) -> Unit,
-    onVoxThresholdChange: (Float) -> Unit,
+    onOpenSettings: () -> Unit,
     onSelectAudioOutput: (AudioOutputMode) -> Unit,
     onDisconnect: () -> Unit
 ) {
@@ -755,18 +676,13 @@ private fun ConnectedCockpitContent(
                         talkMode = uiState.talkMode,
                         onSelectMode = onTalkModeChange
                     )
-                    VoxWindFilterCard(
-                        micLevel = uiState.micLevel,
-                        voxThreshold = uiState.voxThreshold,
-                        isMuted = uiState.isMuted,
-                        talkMode = uiState.talkMode,
-                        isTransmitting = uiState.isTransmitting,
-                        dspStatus = uiState.dspStatus,
-                        onVoxThresholdChange = onVoxThresholdChange
-                    )
                     AudioRouteSelectorCard(
                         audioRoute = uiState.audioRoute,
                         onSelectMode = onSelectAudioOutput
+                    )
+                    VoxStatusShortcutPill(
+                        uiState = uiState,
+                        onClick = onOpenSettings
                     )
                 }
             }
@@ -798,19 +714,14 @@ private fun ConnectedCockpitContent(
                 onSelectMode = onTalkModeChange
             )
 
-            VoxWindFilterCard(
-                micLevel = uiState.micLevel,
-                voxThreshold = uiState.voxThreshold,
-                isMuted = uiState.isMuted,
-                talkMode = uiState.talkMode,
-                isTransmitting = uiState.isTransmitting,
-                dspStatus = uiState.dspStatus,
-                onVoxThresholdChange = onVoxThresholdChange
-            )
-
             AudioRouteSelectorCard(
                 audioRoute = uiState.audioRoute,
                 onSelectMode = onSelectAudioOutput
+            )
+
+            VoxStatusShortcutPill(
+                uiState = uiState,
+                onClick = onOpenSettings
             )
         }
 
@@ -868,5 +779,74 @@ private fun QuickMuteButtonInPtt(
             style = MaterialTheme.typography.labelLarge,
             color = if (isMuted) LiveEmerald else MuteCrimson
         )
+    }
+}
+
+@Composable
+private fun VoxStatusShortcutPill(
+    uiState: IntercomUiState,
+    onClick: () -> Unit
+) {
+    val accent = when {
+        uiState.isMuted -> MuteCrimson
+        uiState.isTransmitting -> LiveEmerald
+        else -> TextSecondary
+    }
+    val statusText = when {
+        uiState.isMuted -> stringResource(R.string.vox_muted)
+        uiState.isTransmitting -> stringResource(R.string.vox_transmitting)
+        uiState.talkMode == TalkMode.PUSH_TO_TALK -> stringResource(R.string.vox_ptt_idle)
+        else -> stringResource(R.string.vox_gated)
+    }
+    val voxPercent = (uiState.voxThreshold * 100).toInt().coerceIn(0, 100)
+
+    Surface(
+        onClick = onClick,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("vox_settings_shortcut_button"),
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, CockpitSurfaceBorder)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.GraphicEq,
+                    contentDescription = stringResource(R.string.vox_title),
+                    tint = accent,
+                    modifier = Modifier.size(20.dp)
+                )
+                Column {
+                    Text(
+                        text = "${stringResource(R.string.vox_title)} • Ambang $voxPercent%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary
+                    )
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (uiState.isMuted || uiState.isTransmitting) accent else TextHighContrast,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Text(
+                text = "Setelan",
+                style = MaterialTheme.typography.labelMedium,
+                color = BoncengerCyan
+            )
+        }
     }
 }

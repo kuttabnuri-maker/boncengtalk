@@ -64,4 +64,32 @@
     <string name="update_install_perm_title">Izinkan Instalasi Aplikasi</string>
     <string name="update_install_perm_body">Agar BoncengTalk bisa langsung memasang pembaruan 1-klik, aktifkan izin \"Izinkan dari sumber ini\" di pengaturan Android lalu kembali ke aplikasi.</string>
     <string name="update_open_unknown_sources">Buka Pengaturan</string>
+
+    <!-- Bottom Navigation (Fase 2) -->
+    <string name="nav_konvoi">Konvoi</string>
+    <string name="nav_kokpit">Kokpit</string>
+    <string name="nav_garasi">Garasi</string>
+    <string name="nav_setelan">Setelan</string>
+
+    <!-- Garasi Digital -->
+    <string name="garage_title">Garasi Digital</string>
+    <string name="garage_add_button">+ TAMBAH</string>
+    <string name="garage_empty_title">Garasi Masih Kosong</string>
+    <string name="garage_empty_subtitle">Tambahkan motor, mobil, atau kendaraan listrik Anda untuk memantau jadwal ganti oli, servis berkala, pajak STNK, dan buku servis offline.</string>
+    <string name="garage_add_first">+ Tambah Kendaraan Pertama</string>
+    <string name="garage_add_another">+ Tambah Kendaraan Lain</string>
+    <string name="garage_tab_maintenance">PERAWATAN</string>
+    <string name="garage_tab_service_book">BUKU SERVIS</string>
+    <string name="garage_tab_list">GARASI</string>
+    <string name="garage_action_log_service">CATAT SERVIS / GANTI OLI</string>
+    <string name="garage_action_share_card">BAGIKAN KARTU KENDARAAN</string>
+
+    <!-- Kokpit Placeholder (Fase 3 Preview) -->
+    <string name="cockpit_title">Kokpit Touring</string>
+    <string name="cockpit_phase3_title">Radar GPS &amp; Speedometer</string>
+    <string name="cockpit_phase3_desc">Fitur Radar posisi rombongan GPS offline, arah kompas, dan Speedometer real-time akan hadir di pembaruan Fase 3.</string>
+
+    <!-- Setelan -->
+    <string name="settings_title">Setelan</string>
+    <string name="settings_app_version_title">Versi Aplikasi &amp; Pembaruan</string>
 </resources>
