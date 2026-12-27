@@ -16,6 +16,7 @@ import android.location.Location
 import android.location.LocationManager
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
+import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.os.Binder
 import android.os.Build
@@ -43,6 +44,7 @@ import com.example.network.IntercomRole
 import com.example.network.IntercomUiState
 import com.example.network.NearbyIntercomManager
 import com.example.network.QuickSignalCode
+import com.example.network.SignalQuality
 import com.example.network.TalkMode
 import com.example.network.defaultDeviceDisplayName
 import kotlinx.coroutines.CoroutineScope
@@ -83,6 +85,7 @@ class IntercomForegroundService : Service() {
         private const val CHANNEL_ID = "boncengtalk_intercom_channel"
         private const val NOTIFICATION_ID = 2601
         private const val WAKE_LOCK_TAG = "BoncengTalk::IntercomWakeLock"
+        private const val WIFI_LOCK_TAG = "BoncengTalk::IntercomWifiLock"
         private const val WAKE_LOCK_TIMEOUT_MS = 6L * 60L * 60L * 1000L
 
         const val ACTION_START_HOST = "com.example.action.START_HOST"
@@ -151,6 +154,7 @@ class IntercomForegroundService : Service() {
     private lateinit var rideTracker: RideTrackerEngine
 
     private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
     private var mediaSession: MediaSession? = null
     private var signalBannerJob: Job? = null
     private var isBatteryReceiverRegistered = false
@@ -183,6 +187,7 @@ class IntercomForegroundService : Service() {
                 if (isActive) {
                     rideTracker.startLocationUpdates()
                     audioRouter.activateCommunicationSession()
+                    audioEngine.resetStats()
                     audioEngine.startPlayback()
                     audioEngine.startCapture(
                         onAudioPacketReady = { packetBytes ->
@@ -212,6 +217,15 @@ class IntercomForegroundService : Service() {
             },
             onRemoteRiderRemoved = { senderId ->
                 audioEngine.removeRemoteSender(senderId)
+            },
+            onBandwidthQualityChanged = { quality ->
+                val targetMs = if (quality == SignalQuality.LOW) {
+                    AudioStreamEngine.FRAME_DURATION_LOW_BW_MS
+                } else {
+                    AudioStreamEngine.FRAME_DURATION_NORMAL_MS
+                }
+                audioEngine.setFrameDurationMs(targetMs)
+                audioEngine.updateExternalStats(nearbyManager.getTxDroppedCount(), quality)
             },
             onFatalSessionError = { errorMsg ->
                 handleFatalSessionError(errorMsg)
@@ -316,7 +330,7 @@ class IntercomForegroundService : Service() {
         nearbyManager.release()
         audioRouter.deactivateCommunicationSession()
         audioRouter.stopMonitoring()
-        releaseWakeLock()
+        releaseWakeAndWifiLocks()
         unregisterBatteryMonitor()
         IntercomServiceStateHolder.updateState {
             it.copy(
@@ -357,7 +371,7 @@ class IntercomForegroundService : Service() {
         }
 
         promoteToForeground()
-        acquireWakeLock()
+        acquireWakeAndWifiLocks()
 
         when (role) {
             IntercomRole.HOST_ROAD_CAPTAIN -> nearbyManager.startAsHost(cleanName, cleanPin)
@@ -460,7 +474,7 @@ class IntercomForegroundService : Service() {
         duckingController.setSourceActive(DuckingSource.LOCAL_TX, false)
         nearbyManager.disconnect(userInitiated = true)
         audioRouter.deactivateCommunicationSession()
-        releaseWakeLock()
+        releaseWakeAndWifiLocks()
         IntercomServiceStateHolder.updateState { it.copy(isLocalSosActive = false) }
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -588,7 +602,7 @@ class IntercomForegroundService : Service() {
     private fun handleFatalSessionError(errorMessage: String) {
         audioEngine.stopAll()
         audioRouter.deactivateCommunicationSession()
-        releaseWakeLock()
+        releaseWakeAndWifiLocks()
         IntercomServiceStateHolder.updateState {
             it.copy(
                 role = IntercomRole.NONE,
@@ -659,6 +673,27 @@ class IntercomForegroundService : Service() {
                 IntercomServiceStateHolder.updateState { current ->
                     current.copy(micLevel = level)
                 }
+            }
+        }
+
+        serviceScope.launch {
+            audioEngine.diagnostics.collect { diag ->
+                IntercomServiceStateHolder.updateState { current ->
+                    current.copy(audioDiagnostics = diag)
+                }
+            }
+        }
+
+        // Sync TX/relay drop counters & BW into diagnostics lightly (~1 Hz)
+        serviceScope.launch {
+            while (isActive) {
+                if (nearbyManager.networkState.value.status == ConnectionStatus.CONNECTED) {
+                    audioEngine.updateExternalStats(
+                        txDrops = nearbyManager.getTxDroppedCount(),
+                        bandwidthQuality = nearbyManager.getAggregateBandwidth()
+                    )
+                }
+                delay(1_000L)
             }
         }
 
@@ -827,22 +862,49 @@ class IntercomForegroundService : Service() {
         notificationManager.createNotificationChannel(channel)
     }
 
-    private fun acquireWakeLock() {
-        if (wakeLock?.isHeld == true) return
-        val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
-        wakeLock = powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG).apply {
-            setReferenceCounted(false)
-            acquire(WAKE_LOCK_TIMEOUT_MS)
+    private fun acquireWakeAndWifiLocks() {
+        if (wakeLock?.isHeld != true) {
+            val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
+            wakeLock = powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG).apply {
+                setReferenceCounted(false)
+                acquire(WAKE_LOCK_TIMEOUT_MS)
+            }
+        }
+        if (wifiLock?.isHeld != true) {
+            val wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            if (wifiManager != null) {
+                val wifiMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wifiLock = runCatching {
+                    wifiManager.createWifiLock(wifiMode, WIFI_LOCK_TAG).apply {
+                        setReferenceCounted(false)
+                        acquire()
+                    }
+                }.onFailure { err ->
+                    Log.w(TAG, "WifiLock unavailable: ${err.message}")
+                }.getOrNull()
+            }
         }
     }
 
-    private fun releaseWakeLock() {
+    private fun releaseWakeAndWifiLocks() {
         wakeLock?.let { lock ->
             if (lock.isHeld) {
                 runCatching { lock.release() }
             }
         }
         wakeLock = null
+
+        wifiLock?.let { lock ->
+            if (lock.isHeld) {
+                runCatching { lock.release() }
+            }
+        }
+        wifiLock = null
     }
 
     private fun registerBatteryMonitor() {

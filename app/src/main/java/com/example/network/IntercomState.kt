@@ -113,6 +113,14 @@ data class DspStatus(
     val agcEnabled: Boolean = false
 )
 
+data class AudioDiagnostics(
+    val rxQueueSize: Int = 0,
+    val rxQueueCapacity: Int = 4,
+    val droppedPackets: Long = 0L,
+    val bandwidthQuality: SignalQuality = SignalQuality.NONE,
+    val frameDurationMs: Int = 40
+)
+
 data class IntercomUiState(
     val localDeviceName: String = defaultDeviceDisplayName(),
     val localSenderId: Int = 0,
@@ -147,7 +155,8 @@ data class IntercomUiState(
     val activeSignalBanner: ControlAlert? = null,
     val activeSosAlert: ControlAlert? = null,
     val isSimulatingRiders: Boolean = false,
-    val simulatedRiderLocations: Map<String, RiderLocation> = emptyMap()
+    val simulatedRiderLocations: Map<String, RiderLocation> = emptyMap(),
+    val audioDiagnostics: AudioDiagnostics = AudioDiagnostics()
 ) {
     val effectiveRiderLocations: Map<String, RiderLocation>
         get() = if (isConnected) remoteRiderLocations else simulatedRiderLocations
@@ -175,14 +184,17 @@ data class IntercomUiState(
 /**
  * Compact binary packet framing over Nearby Connections Payload.fromBytes().
  *
- * Audio packet layout (642 bytes total for 40ms @ 16kHz Mono mu-Law):
+ * Audio packet layout (323 bytes @ 40 ms or 483 bytes @ 60 ms LOW BW, 8 kHz Mono mu-Law):
  *   Byte 0: PACKET_TYPE_AUDIO (0x01)
- *   Byte 1: senderId (0 = Host Road Captain, 1..254 = Member Riders)
- *   Bytes 2..641: 640 bytes of G.711 mu-Law encoded audio
+ *   Bytes 1..2: seq (16-bit unsigned big-endian sequence number)
+ *   Bytes 3..end: G.711 mu-Law encoded audio bytes (320 or 480 bytes)
  *
  * Roster sync packet layout:
  *   Byte 0: PACKET_TYPE_ROSTER (0x02)
  *   Bytes 1..N: UTF-8 lines formatted as "<senderId>|<isHost 1/0>|<displayName>"
+ * Control / Signal / SOS / Speaker-notice packet layout:
+ *   Byte 0: PACKET_TYPE_ROSTER (0x02)
+ *   Bytes 1..N: UTF-8 JSON beginning with '{'
  * GPS telemetry packet layout:
  *   Byte 0: PACKET_TYPE_GPS (0x03)
  *   Bytes 1..N: UTF-8 JSON {"id","name","lat","lng","spd","hdg","alt","sos","ts"}
@@ -191,7 +203,7 @@ object IntercomPacketProtocol {
     const val PACKET_TYPE_AUDIO: Byte = 0x01
     const val PACKET_TYPE_ROSTER: Byte = 0x02
     const val PACKET_TYPE_GPS: Byte = 0x03
-    const val AUDIO_HEADER_SIZE = 2
+    const val AUDIO_HEADER_SIZE = 3
     const val HOST_SENDER_ID = 0
     const val ROOM_SERVICE_PREFIX = "com.boncengtalk.room."
     const val QR_PREFIX = "BONCENGTALK:"
@@ -276,24 +288,57 @@ object IntercomPacketProtocol {
         }.getOrNull()
     }
 
-    fun readSenderId(bytes: ByteArray): Int =
-        if (bytes.size >= AUDIO_HEADER_SIZE) bytes[1].toInt() and 0xFF else 0
+    fun readAudioSeq(bytes: ByteArray): Int {
+        if (bytes.size < AUDIO_HEADER_SIZE) return 0
+        val hi = bytes[1].toInt() and 0xFF
+        val lo = bytes[2].toInt() and 0xFF
+        return (hi shl 8) or lo
+    }
 
-    fun buildAudioPacket(senderId: Int, muLawFrame: ByteArray, length: Int): ByteArray {
+    /**
+     * Builds a 0x01 audio packet with the exact 3-byte header:
+     * `[0] = 0x01`, `[1..2] = seq (UShort big-endian)`, `[3..end] = G.711 mu-Law payload`.
+     */
+    fun buildAudioPacket(seq: Int, muLawFrame: ByteArray, length: Int): ByteArray {
         val packet = ByteArray(AUDIO_HEADER_SIZE + length)
-        packet[0] = PACKET_TYPE_AUDIO
-        packet[1] = (senderId and 0xFF).toByte()
-        System.arraycopy(muLawFrame, 0, packet, AUDIO_HEADER_SIZE, length)
+        writeAudioPacketInto(seq, muLawFrame, length, packet)
         return packet
     }
 
-    fun stampSenderIdCopy(originalPacket: ByteArray, canonicalSenderId: Int): ByteArray {
-        val copy = originalPacket.copyOf()
-        if (copy.size >= AUDIO_HEADER_SIZE) {
-            copy[0] = PACKET_TYPE_AUDIO
-            copy[1] = (canonicalSenderId and 0xFF).toByte()
+    fun writeAudioPacketInto(seq: Int, muLawFrame: ByteArray, length: Int, outPacket: ByteArray) {
+        outPacket[0] = PACKET_TYPE_AUDIO
+        outPacket[1] = ((seq ushr 8) and 0xFF).toByte()
+        outPacket[2] = (seq and 0xFF).toByte()
+        System.arraycopy(muLawFrame, 0, outPacket, AUDIO_HEADER_SIZE, length)
+    }
+
+    /**
+     * Tiny out-of-band speaker identity notice sent by Host ONLY when the relayed speaker changes,
+     * preserving the strict 3-byte 0x01 audio header while supporting multi-rider indicators.
+     */
+    fun buildSpeakerNoticePacket(senderId: Int): ByteArray {
+        val json = JSONObject().apply {
+            put("type", "SPEAKER")
+            put("sid", senderId)
         }
-        return copy
+        val body = json.toString().toByteArray(Charsets.UTF_8)
+        val packet = ByteArray(1 + body.size)
+        packet[0] = PACKET_TYPE_ROSTER
+        System.arraycopy(body, 0, packet, 1, body.size)
+        return packet
+    }
+
+    fun parseSpeakerNoticeSenderId(bytes: ByteArray): Int? {
+        if (!isControlPacket(bytes)) return null
+        return runCatching {
+            val raw = String(bytes, 1, bytes.size - 1, Charsets.UTF_8)
+            val obj = JSONObject(raw)
+            if (obj.optString("type").equals("SPEAKER", ignoreCase = true)) {
+                obj.optInt("sid", 0)
+            } else {
+                null
+            }
+        }.getOrNull()
     }
 
     fun buildRosterPacket(riders: List<RiderInfo>): ByteArray {

@@ -745,7 +745,8 @@ private fun ConnectedCockpitContent(
             riders = uiState.connectedRiders,
             role = uiState.role,
             isAdvertisingOpen = uiState.isAdvertisingOpen,
-            formattedDuration = formattedDuration
+            formattedDuration = formattedDuration,
+            diagnostics = uiState.audioDiagnostics
         )
 
         if (uiState.role == IntercomRole.HOST_ROAD_CAPTAIN) {

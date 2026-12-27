@@ -3,7 +3,9 @@ package com.example.network
 import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.net.wifi.WifiManager
+import android.os.SystemClock
 import android.util.Log
+import com.example.cockpit.RiderLocation
 import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.nearby.Nearby
 import com.google.android.gms.nearby.connection.AdvertisingOptions
@@ -31,10 +33,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import com.example.cockpit.RiderLocation
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.ArrayDeque
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.resume
 
 data class NetworkSnapshot(
     val role: IntercomRole = IntercomRole.NONE,
@@ -46,18 +52,22 @@ data class NetworkSnapshot(
     val connectedSinceMs: Long? = null,
     val statusMessage: String? = null,
     val errorMessage: String? = null,
-    val remoteRiderLocations: Map<String, RiderLocation> = emptyMap()
+    val remoteRiderLocations: Map<String, RiderLocation> = emptyMap(),
+    val aggregateBandwidth: SignalQuality = SignalQuality.NONE
 )
 
 /**
  * Multi-Rider Group Touring transport manager using Google Nearby Connections API
- * with [Strategy.P2P_STAR] and low-latency [Payload.fromBytes] packet transmission.
+ * with [Strategy.P2P_STAR] and anti-buffer-bloat packetized audio delivery.
  *
- * - Host (Road Captain): keeps advertising active continuously so 2nd, 3rd..6th riders
- *   can join anytime, maintains a roster map, and performs Smart Relay (Mix-Minus) routing
- *   to all riders except the original sender.
- * - Member (Rider): discovers and connects to Host, sends voice packets to Host, receives
- *   relayed multi-rider packets tagged with 1-byte senderId, and auto-reconnects on drop.
+ * Anti-buffer-bloat architecture:
+ * - Outbound local audio AND Host Smart Relay audio flow through per-endpoint non-blocking
+ *   bounded queues (`capacity = 2`, `DROP_OLDEST`).
+ * - A slow rider's connection NEVER stalls audio delivery to other riders.
+ * - Each endpoint coroutine awaits `sendPayload()` Task completion (with a 250 ms safety timeout)
+ *   so stale audio frames are evicted before flooding Nearby Connections' internal queues.
+ * - GPS telemetry (`0x03`) is strictly throttled to >= 2 seconds via `elapsedRealtime()`
+ *   so audio (`0x01`) always keeps priority.
  */
 class NearbyIntercomManager(
     context: Context,
@@ -66,6 +76,7 @@ class NearbyIntercomManager(
     private val onIncomingAudioPacket: (senderId: Int, packetBytes: ByteArray) -> Unit,
     private val onIncomingControlAlert: (alert: ControlAlert) -> Unit = {},
     private val onRemoteRiderRemoved: (senderId: Int) -> Unit,
+    private val onBandwidthQualityChanged: (quality: SignalQuality) -> Unit = {},
     private val onFatalSessionError: (errorMessage: String) -> Unit = {}
 ) {
 
@@ -78,34 +89,104 @@ class NearbyIntercomManager(
         private const val MAX_REMOTE_RIDERS = 6
         private const val STATUS_MISSING_PERMISSION = 8034
         private const val GPS_SEND_INTERVAL_MS = 2_000L
+        private const val OUTBOUND_AUDIO_QUEUE_CAPACITY = 2
+        private const val SEND_PAYLOAD_TIMEOUT_MS = 250L
+    }
+
+    /**
+     * Per-endpoint non-blocking bounded queue (`capacity = 2`, `DROP_OLDEST`) with
+     * its own IO dispatcher coroutine so one slow rider never stalls others.
+     */
+    private inner class EndpointAudioSender(private val endpointId: String) {
+        private val deque = ArrayDeque<ByteArray>(OUTBOUND_AUDIO_QUEUE_CAPACITY)
+        private val lock = Object()
+        private val active = AtomicBoolean(true)
+
+        private val workerJob: Job = ioScope.launch {
+            while (active.get()) {
+                val nextPacket = waitAndPollNext() ?: continue
+                sendSinglePacketAwaiting(endpointId, nextPacket)
+            }
+        }
+
+        fun enqueueDropOldest(packet: ByteArray) {
+            if (!active.get()) return
+            var dropped = false
+            synchronized(lock) {
+                while (deque.size >= OUTBOUND_AUDIO_QUEUE_CAPACITY) {
+                    deque.pollFirst()
+                    dropped = true
+                }
+                deque.addLast(packet)
+                lock.notify()
+            }
+            if (dropped) {
+                txDroppedCount.incrementAndGet()
+            }
+        }
+
+        fun stop() {
+            if (!active.getAndSet(false)) return
+            synchronized(lock) {
+                deque.clear()
+                lock.notifyAll()
+            }
+            workerJob.cancel()
+        }
+
+        private fun waitAndPollNext(): ByteArray? {
+            synchronized(lock) {
+                while (active.get() && deque.isEmpty()) {
+                    try {
+                        lock.wait(100L)
+                    } catch (_: InterruptedException) {
+                        return null
+                    }
+                }
+                return if (active.get()) deque.pollFirst() else null
+            }
+        }
     }
 
     private val appContext = context.applicationContext
     private val connectionsClient: ConnectionsClient = Nearby.getConnectionsClient(appContext)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val _networkState = MutableStateFlow(NetworkSnapshot())
     val networkState: StateFlow<NetworkSnapshot> = _networkState.asStateFlow()
 
     private val pendingEndpointNames = ConcurrentHashMap<String, String>()
+    private val endpointAudioSenders = ConcurrentHashMap<String, EndpointAudioSender>()
+    private val txDroppedCount = AtomicLong(0L)
 
     // Host state: maps connected remote endpointId -> RiderInfo (with unique senderId 1..254)
     private val hostConnectedRiders = ConcurrentHashMap<String, RiderInfo>()
     private val nextSenderIdCounter = AtomicInteger(1)
 
-    // Member state: endpointId of connected Road Captain Host + latest synced group roster
+    @Volatile
+    private var lastRelayedSpeakerId: Int = -1
+
+    // Member state: endpointId of connected Road Captain Host + active relayed speaker
     @Volatile
     private var connectedHostEndpointId: String? = null
+
     @Volatile
     private var memberHostName: String = "Road Captain"
+
     @Volatile
     private var memberLocalSenderId: Int = 1
+
+    @Volatile
+    private var memberActiveSpeakerId: Int = IntercomPacketProtocol.HOST_SENDER_ID
 
     // GPS telemetry locations map (key = canonical riderId)
     private val remoteLocationsMap = ConcurrentHashMap<String, RiderLocation>()
     private val endpointToRiderLocationKey = ConcurrentHashMap<String, String>()
+
     @Volatile
-    private var lastGpsSentMs: Long = 0L
+    private var lastGpsSentElapsedMs: Long = 0L
+
     @Volatile
     private var lastGpsSosState: Boolean = false
 
@@ -231,14 +312,17 @@ class NearbyIntercomManager(
                 val current = hostConnectedRiders[endpointId] ?: return
                 hostConnectedRiders[endpointId] = current.copy(signalQuality = quality)
                 publishHostState()
+                notifyAggregateBandwidthChanged()
             } else if (activeRole == IntercomRole.MEMBER_RIDER && endpointId == connectedHostEndpointId) {
                 _networkState.update { snapshot ->
                     snapshot.copy(
                         riders = snapshot.riders.map { rider ->
                             if (rider.isHost) rider.copy(signalQuality = quality) else rider
-                        }
+                        },
+                        aggregateBandwidth = quality
                     )
                 }
+                onBandwidthQualityChanged(quality)
             }
         }
     }
@@ -278,8 +362,13 @@ class NearbyIntercomManager(
         }
     }
 
+    fun getTxDroppedCount(): Long = txDroppedCount.get()
+
+    fun getAggregateBandwidth(): SignalQuality = _networkState.value.aggregateBandwidth
+
     fun startAsHost(localName: String, roomPin: String = "") {
         disconnectInternal(resetState = false)
+        txDroppedCount.set(0L)
         activeRole = IntercomRole.HOST_ROAD_CAPTAIN
         activeLocalName = localName.ifBlank { defaultDeviceDisplayName() }
         activeServiceId = if (IntercomPacketProtocol.isValidPin(roomPin)) {
@@ -302,6 +391,7 @@ class NearbyIntercomManager(
 
     fun startAsMember(localName: String, roomPin: String = "") {
         disconnectInternal(resetState = false)
+        txDroppedCount.set(0L)
         activeRole = IntercomRole.MEMBER_RIDER
         activeLocalName = localName.ifBlank { defaultDeviceDisplayName() }
         activeServiceId = if (IntercomPacketProtocol.isValidPin(roomPin)) {
@@ -323,8 +413,6 @@ class NearbyIntercomManager(
 
     /**
      * Broadcasts a compact 0x02 JSON Control/Signal/SOS packet to the group.
-     * On Host: sends to all connected riders directly.
-     * On Member: sends to Host Road Captain, who relays it to everyone else.
      */
     fun sendControlAlert(alert: ControlAlert) {
         val packet = IntercomPacketProtocol.buildControlPacket(
@@ -348,25 +436,28 @@ class NearbyIntercomManager(
     }
 
     /**
-     * Dispatches a locally captured 40ms G.711 mu-Law packet (642 bytes):
-     * - Host sends to ALL connected riders simultaneously.
-     * - Member sends to the Host Road Captain (who relays it to everyone else).
+     * Strictly non-blocking outbound audio enqueue (capacity = 2, DROP_OLDEST per endpoint).
+     * Decouples the `AudioRecord` capture loop completely from Nearby `sendPayload()`.
      */
     fun sendAudioPacket(packetBytes: ByteArray) {
         when (activeRole) {
             IntercomRole.HOST_ROAD_CAPTAIN -> {
-                val targets = hostConnectedRiders.keys.toList()
-                if (targets.isEmpty()) return
-                val hostStamped = IntercomPacketProtocol.stampSenderIdCopy(
-                    packetBytes,
-                    IntercomPacketProtocol.HOST_SENDER_ID
-                )
-                connectionsClient.sendPayload(targets, Payload.fromBytes(hostStamped))
+                if (hostConnectedRiders.isEmpty()) return
+                if (lastRelayedSpeakerId != IntercomPacketProtocol.HOST_SENDER_ID) {
+                    lastRelayedSpeakerId = IntercomPacketProtocol.HOST_SENDER_ID
+                    broadcastSpeakerNotice(
+                        senderId = IntercomPacketProtocol.HOST_SENDER_ID,
+                        excludeEndpointId = null
+                    )
+                }
+                for (endpointId in hostConnectedRiders.keys) {
+                    getOrCreateAudioSender(endpointId).enqueueDropOldest(packetBytes)
+                }
             }
 
             IntercomRole.MEMBER_RIDER -> {
                 val hostId = connectedHostEndpointId ?: return
-                connectionsClient.sendPayload(hostId, Payload.fromBytes(packetBytes))
+                getOrCreateAudioSender(hostId).enqueueDropOldest(packetBytes)
             }
 
             IntercomRole.NONE -> Unit
@@ -374,13 +465,13 @@ class NearbyIntercomManager(
     }
 
     /**
-     * Broadcasts a compact 0x03 GPS telemetry JSON packet throttled to at most once every 2s
-     * (or immediately when [location.isSos] changes) so low-latency 0x01 audio stays unaffected.
+     * Broadcasts a compact 0x03 GPS telemetry JSON packet strictly throttled to at most once
+     * every 2 seconds (measured via `SystemClock.elapsedRealtime()`) so 0x01 audio stays prioritized.
      */
     fun sendGpsTelemetry(location: RiderLocation) {
-        val nowMs = System.currentTimeMillis()
+        val nowElapsed = SystemClock.elapsedRealtime()
         val sosChanged = location.isSos != lastGpsSosState
-        if (!sosChanged && (nowMs - lastGpsSentMs) < GPS_SEND_INTERVAL_MS) {
+        if (!sosChanged && lastGpsSentElapsedMs > 0L && (nowElapsed - lastGpsSentElapsedMs) < GPS_SEND_INTERVAL_MS) {
             return
         }
 
@@ -399,11 +490,11 @@ class NearbyIntercomManager(
         val stampedLocation = location.copy(
             id = canonicalId,
             name = activeLocalName,
-            lastUpdatedMs = nowMs
+            lastUpdatedMs = System.currentTimeMillis()
         )
         val packet = IntercomPacketProtocol.buildGpsPacket(stampedLocation)
 
-        lastGpsSentMs = nowMs
+        lastGpsSentElapsedMs = nowElapsed
         lastGpsSosState = location.isSos
 
         when (activeRole) {
@@ -449,6 +540,66 @@ class NearbyIntercomManager(
         shouldAutoReconnect.set(false)
         disconnectInternal(resetState = true)
         scope.cancel()
+        ioScope.cancel()
+    }
+
+    private fun getOrCreateAudioSender(endpointId: String): EndpointAudioSender {
+        return endpointAudioSenders.computeIfAbsent(endpointId) { id ->
+            EndpointAudioSender(id)
+        }
+    }
+
+    private fun stopAllEndpointSenders() {
+        for ((_, sender) in endpointAudioSenders) {
+            sender.stop()
+        }
+        endpointAudioSenders.clear()
+    }
+
+    private fun removeEndpointSender(endpointId: String) {
+        endpointAudioSenders.remove(endpointId)?.stop()
+    }
+
+    private suspend fun sendSinglePacketAwaiting(endpointId: String, packetBytes: ByteArray) {
+        withTimeoutOrNull(SEND_PAYLOAD_TIMEOUT_MS) {
+            suspendCancellableCoroutine<Unit> { cont ->
+                try {
+                    val task = connectionsClient.sendPayload(endpointId, Payload.fromBytes(packetBytes))
+                    task.addOnCompleteListener {
+                        if (cont.isActive) cont.resume(Unit)
+                    }
+                } catch (_: Throwable) {
+                    if (cont.isActive) cont.resume(Unit)
+                }
+            }
+        }
+    }
+
+    private fun broadcastSpeakerNotice(senderId: Int, excludeEndpointId: String?) {
+        val targets = hostConnectedRiders.keys.filter { it != excludeEndpointId }
+        if (targets.isEmpty()) return
+        val notice = IntercomPacketProtocol.buildSpeakerNoticePacket(senderId)
+        connectionsClient.sendPayload(targets, Payload.fromBytes(notice))
+    }
+
+    private fun computeHostAggregateBandwidth(): SignalQuality {
+        if (hostConnectedRiders.isEmpty()) return SignalQuality.NONE
+        var worst = SignalQuality.HIGH
+        for (rider in hostConnectedRiders.values) {
+            when (rider.signalQuality) {
+                SignalQuality.LOW -> return SignalQuality.LOW
+                SignalQuality.MEDIUM -> worst = SignalQuality.MEDIUM
+                SignalQuality.NONE -> Unit
+                SignalQuality.HIGH -> Unit
+            }
+        }
+        return worst
+    }
+
+    private fun notifyAggregateBandwidthChanged() {
+        val quality = computeHostAggregateBandwidth()
+        _networkState.update { it.copy(aggregateBandwidth = quality) }
+        onBandwidthQualityChanged(quality)
     }
 
     private fun onHostRiderConnected(endpointId: String, riderName: String) {
@@ -462,15 +613,18 @@ class NearbyIntercomManager(
             signalQuality = SignalQuality.HIGH
         )
         hostConnectedRiders[endpointId] = rider
+        getOrCreateAudioSender(endpointId)
         Log.i(TAG, "Rider joined group: $riderName (senderId=$senderId, total remote=${hostConnectedRiders.size})")
 
-        // IMPORTANT: Do NOT stopAdvertising() on Host so Rider #2, #3..#6 can keep joining!
+        // Keep advertising active so Rider #2..#6 can keep joining!
         publishHostState(statusMessage = "$riderName bergabung ke grup")
+        notifyAggregateBandwidthChanged()
         broadcastRosterToAllRiders()
         onAudioChannelActiveChanged(true, IntercomPacketProtocol.HOST_SENDER_ID)
     }
 
     private fun onHostRiderDisconnected(endpointId: String) {
+        removeEndpointSender(endpointId)
         val removed = hostConnectedRiders.remove(endpointId) ?: return
         Log.w(TAG, "Rider left group: ${removed.displayName} (senderId=${removed.senderId})")
         val locKey = endpointToRiderLocationKey.remove(endpointId)
@@ -484,18 +638,20 @@ class NearbyIntercomManager(
         if (!shouldAutoReconnect.get()) return
 
         if (hostConnectedRiders.isEmpty()) {
-            // Stay advertising so riders can seamlessly reconnect on the road
             onAudioChannelActiveChanged(false, IntercomPacketProtocol.HOST_SENDER_ID)
             _networkState.update {
                 it.copy(
                     status = ConnectionStatus.ADVERTISING,
                     isAdvertisingOpen = isAdvertisingActive.get(),
                     riders = listOf(buildLocalHostRider()),
+                    aggregateBandwidth = SignalQuality.NONE,
                     statusMessage = "${removed.displayName} terputus • Room tetap terbuka menunggu rider…"
                 )
             }
+            onBandwidthQualityChanged(SignalQuality.NONE)
         } else {
             publishHostState(statusMessage = "${removed.displayName} keluar dari grup")
+            notifyAggregateBandwidthChanged()
             broadcastRosterToAllRiders()
         }
     }
@@ -503,6 +659,8 @@ class NearbyIntercomManager(
     private fun onMemberConnectedToHost(endpointId: String, hostName: String) {
         connectedHostEndpointId = endpointId
         memberHostName = hostName
+        memberActiveSpeakerId = IntercomPacketProtocol.HOST_SENDER_ID
+        getOrCreateAudioSender(endpointId)
         connectionsClient.stopDiscovery()
         Log.i(TAG, "Member connected to Road Captain: $hostName ($endpointId)")
 
@@ -535,15 +693,19 @@ class NearbyIntercomManager(
                 reconnectAttempt = 0,
                 connectedSinceMs = it.connectedSinceMs ?: System.currentTimeMillis(),
                 statusMessage = "Terhubung ke grup $hostName",
-                errorMessage = null
+                errorMessage = null,
+                aggregateBandwidth = SignalQuality.HIGH
             )
         }
+        onBandwidthQualityChanged(SignalQuality.HIGH)
         onAudioChannelActiveChanged(true, memberLocalSenderId)
     }
 
     private fun onMemberDisconnectedFromHost(endpointId: String) {
         if (connectedHostEndpointId != endpointId) return
+        removeEndpointSender(endpointId)
         connectedHostEndpointId = null
+        onBandwidthQualityChanged(SignalQuality.NONE)
         onAudioChannelActiveChanged(false, memberLocalSenderId)
 
         if (shouldAutoReconnect.get()) {
@@ -554,34 +716,47 @@ class NearbyIntercomManager(
     }
 
     /**
-     * Handles incoming BYTES audio packet:
-     * - On Host: stamps canonical senderId, plays locally, AND Smart-Relays (Mix-Minus)
-     *   to all other connected riders EXCEPT [senderEndpointId] to eliminate echo.
-     * - On Member: reads senderId from Byte 1 and feeds straight into the low-latency mixer.
+     * Handles incoming 0x01 BYTES audio packet (strict 3-byte header `[0x01, seqHi, seqLo]`):
+     * - On Host: enqueues into local playback jitter buffer AND non-blocking Smart Relay
+     *   queues (`capacity = 2, DROP_OLDEST`) for every other rider (excluding original sender).
+     * - On Member: enqueues straight into local playback jitter buffer using `memberActiveSpeakerId`.
      */
     private fun handleIncomingAudioBytes(senderEndpointId: String, bytes: ByteArray) {
         if (activeRole == IntercomRole.HOST_ROAD_CAPTAIN) {
             val senderInfo = hostConnectedRiders[senderEndpointId] ?: return
             val canonicalSenderId = senderInfo.senderId
-            val relayedPacket = IntercomPacketProtocol.stampSenderIdCopy(bytes, canonicalSenderId)
 
-            // 1. Local playback on Host
-            onIncomingAudioPacket(canonicalSenderId, relayedPacket)
+            // 1. Local playback on Host (non-blocking enqueue into 4-frame jitter buffer)
+            onIncomingAudioPacket(canonicalSenderId, bytes)
 
-            // 2. Smart Relay (Mix-Minus): forward to all connected riders EXCEPT the original sender
+            // 2. Smart Relay (Mix-Minus) via per-rider non-blocking DROP_OLDEST queues (capacity=2)
             val relayTargets = hostConnectedRiders.keys.filter { it != senderEndpointId }
             if (relayTargets.isNotEmpty()) {
-                connectionsClient.sendPayload(relayTargets, Payload.fromBytes(relayedPacket))
+                if (lastRelayedSpeakerId != canonicalSenderId) {
+                    lastRelayedSpeakerId = canonicalSenderId
+                    broadcastSpeakerNotice(canonicalSenderId, excludeEndpointId = senderEndpointId)
+                }
+                for (targetId in relayTargets) {
+                    getOrCreateAudioSender(targetId).enqueueDropOldest(bytes)
+                }
             }
         } else if (activeRole == IntercomRole.MEMBER_RIDER) {
-            val senderId = IntercomPacketProtocol.readSenderId(bytes)
-            // Ignore any accidental reflection of our own senderId
-            if (senderId == memberLocalSenderId) return
-            onIncomingAudioPacket(senderId, bytes)
+            val speakerId = memberActiveSpeakerId
+            if (speakerId == memberLocalSenderId) return
+            onIncomingAudioPacket(speakerId, bytes)
         }
     }
 
     private fun handleIncomingControlBytes(senderEndpointId: String, bytes: ByteArray) {
+        // Lightweight speaker notice for Member speaking indicators
+        val speakerSid = IntercomPacketProtocol.parseSpeakerNoticeSenderId(bytes)
+        if (speakerSid != null) {
+            if (activeRole == IntercomRole.MEMBER_RIDER) {
+                memberActiveSpeakerId = speakerSid
+            }
+            return
+        }
+
         val parsed = IntercomPacketProtocol.parseControlPacket(bytes) ?: return
         if (activeRole == IntercomRole.HOST_ROAD_CAPTAIN) {
             val senderInfo = hostConnectedRiders[senderEndpointId]
@@ -590,10 +765,8 @@ class NearbyIntercomManager(
             } else {
                 parsed
             }
-            // 1. Trigger banner + TTS locally on Host
             onIncomingControlAlert(canonical)
 
-            // 2. Smart Relay: forward 0x02 Signal/SOS JSON to all OTHER connected riders
             val relayTargets = hostConnectedRiders.keys.filter { it != senderEndpointId }
             if (relayTargets.isNotEmpty()) {
                 val relayedPacket = IntercomPacketProtocol.buildControlPacket(canonical)
@@ -644,7 +817,6 @@ class NearbyIntercomManager(
             pruneExpiredLocations(nowMs)
             publishRemoteLocations()
 
-            // Smart Relay: forward 0x03 GPS packet to all OTHER connected riders (exclude original sender)
             val relayTargets = hostConnectedRiders.keys.filter { it != senderEndpointId }
             if (relayTargets.isNotEmpty()) {
                 val relayedPacket = IntercomPacketProtocol.buildGpsPacket(stamped)
@@ -675,6 +847,7 @@ class NearbyIntercomManager(
 
     private fun publishHostState(statusMessage: String? = null) {
         val roster = buildHostFullRoster()
+        val aggBw = computeHostAggregateBandwidth()
         _networkState.update { current ->
             current.copy(
                 role = IntercomRole.HOST_ROAD_CAPTAIN,
@@ -689,7 +862,8 @@ class NearbyIntercomManager(
                     null
                 },
                 statusMessage = statusMessage ?: current.statusMessage,
-                errorMessage = null
+                errorMessage = null,
+                aggregateBandwidth = aggBw
             )
         }
     }
@@ -736,7 +910,8 @@ class NearbyIntercomManager(
                 } else {
                     "Room Grup Aktif • Menunggu rider lain bergabung…"
                 },
-                errorMessage = null
+                errorMessage = null,
+                aggregateBandwidth = SignalQuality.NONE
             )
         }
 
@@ -773,7 +948,8 @@ class NearbyIntercomManager(
                 } else {
                     "Mencari Room Road Captain di sekitar…"
                 },
-                errorMessage = null
+                errorMessage = null,
+                aggregateBandwidth = SignalQuality.NONE
             )
         }
 
@@ -847,6 +1023,7 @@ class NearbyIntercomManager(
         reconnectJob = null
         reconnectAttempts = 0
         hasConnectedOnceInSession = false
+        stopAllEndpointSenders()
 
         runCatching {
             connectionsClient.stopAdvertising()
@@ -860,6 +1037,7 @@ class NearbyIntercomManager(
             status = ConnectionStatus.IDLE,
             errorMessage = errorMessage
         )
+        onBandwidthQualityChanged(SignalQuality.NONE)
         onFatalSessionError(errorMessage)
     }
 
@@ -880,6 +1058,7 @@ class NearbyIntercomManager(
         reconnectJob?.cancel()
         reconnectAttempts += 1
         val delayMs = (BASE_RECONNECT_DELAY_MS * reconnectAttempts).coerceAtMost(MAX_RECONNECT_DELAY_MS)
+        stopAllEndpointSenders()
 
         _networkState.update {
             it.copy(
@@ -888,7 +1067,8 @@ class NearbyIntercomManager(
                 connectedSinceMs = null,
                 reconnectAttempt = reconnectAttempts,
                 statusMessage = "$reason • Menyambung ulang otomatis…",
-                errorMessage = null
+                errorMessage = null,
+                aggregateBandwidth = SignalQuality.NONE
             )
         }
 
@@ -916,14 +1096,17 @@ class NearbyIntercomManager(
         reconnectAttempts = 0
         hasConnectedOnceInSession = false
         isAdvertisingActive.set(false)
+        stopAllEndpointSenders()
 
         val previousSenderIds = hostConnectedRiders.values.map { it.senderId }
         hostConnectedRiders.clear()
         pendingEndpointNames.clear()
         remoteLocationsMap.clear()
         endpointToRiderLocationKey.clear()
-        lastGpsSentMs = 0L
+        lastGpsSentElapsedMs = 0L
         lastGpsSosState = false
+        lastRelayedSpeakerId = -1
+        memberActiveSpeakerId = IntercomPacketProtocol.HOST_SENDER_ID
         connectedHostEndpointId = null
 
         runCatching {
@@ -933,6 +1116,7 @@ class NearbyIntercomManager(
         }
 
         previousSenderIds.forEach { onRemoteRiderRemoved(it) }
+        onBandwidthQualityChanged(SignalQuality.NONE)
         onAudioChannelActiveChanged(false, IntercomPacketProtocol.HOST_SENDER_ID)
 
         if (resetState) {

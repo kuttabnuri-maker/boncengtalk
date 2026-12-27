@@ -74,6 +74,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.network.AudioDiagnostics
 import com.example.network.AudioOutputMode
 import com.example.network.AudioRouteState
 import com.example.network.ConnectionStatus
@@ -215,6 +216,7 @@ fun ConnectedRidersCard(
     role: IntercomRole,
     isAdvertisingOpen: Boolean,
     formattedDuration: String,
+    diagnostics: AudioDiagnostics? = null,
     modifier: Modifier = Modifier
 ) {
     val onlineCount = riders.size
@@ -309,6 +311,23 @@ fun ConnectedRidersCard(
                 riders.forEach { rider ->
                     RiderRosterRow(rider = rider)
                 }
+            }
+
+            if (diagnostics != null) {
+                val bwLabel = when (diagnostics.bandwidthQuality) {
+                    SignalQuality.HIGH -> "High"
+                    SignalQuality.MEDIUM -> "Med"
+                    SignalQuality.LOW -> "Low"
+                    SignalQuality.NONE -> "-"
+                }
+                val batchSuffix = if (diagnostics.frameDurationMs >= 60) " (${diagnostics.frameDurationMs}ms)" else ""
+                Text(
+                    text = "Q: ${diagnostics.rxQueueSize}/${diagnostics.rxQueueCapacity} · Drop: ${diagnostics.droppedPackets} · BW: $bwLabel$batchSuffix",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary.copy(alpha = 0.78f),
+                    maxLines = 1,
+                    modifier = Modifier.testTag("audio_diagnostics_line")
+                )
             }
         }
     }

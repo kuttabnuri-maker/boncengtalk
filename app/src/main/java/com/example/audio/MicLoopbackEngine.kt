@@ -186,14 +186,20 @@ class MicLoopbackEngine(
 
     @SuppressLint("MissingPermission")
     private fun runLiveEchoLoop() {
-        val audioRecord = createAudioRecord()
-        val audioTrack = createAudioTrack()
+        val (audioRecord, recordRate) = createAudioRecordWithFallback()
+        val (audioTrack, trackRate) = createAudioTrackWithFallback()
+        val recIs16k = recordRate == AudioStreamEngine.FALLBACK_SAMPLE_RATE
+        val trkIs16k = trackRate == AudioStreamEngine.FALLBACK_SAMPLE_RATE
+
         val delayQueue = ArrayBlockingQueue<ShortArray>(LIVE_ECHO_DELAY_FRAMES + 4)
-        val pcmFrame = ShortArray(SAMPLES_PER_FRAME)
+        val rawCapture16k = ShortArray(SAMPLES_PER_FRAME * 2)
+        val pcm8kFrame = ShortArray(SAMPLES_PER_FRAME)
         val muLawFrame = ByteArray(SAMPLES_PER_FRAME)
+        val upsample16k = ShortArray(SAMPLES_PER_FRAME * 2)
         val silenceFrame = ShortArray(SAMPLES_PER_FRAME)
         var lastVoiceMs = 0L
         var smoothed = 0f
+        var prevUpsample: Short = 0
 
         try {
             audioRecord.startRecording()
@@ -205,10 +211,17 @@ class MicLoopbackEngine(
             }
 
             while (isRunningFlag.get() && !Thread.currentThread().isInterrupted) {
-                val read = readExactFrame(audioRecord, pcmFrame)
-                if (read <= 0) continue
+                val read8k = if (recIs16k) {
+                    val r = readExactFrame(audioRecord, rawCapture16k)
+                    if (r <= 0) continue
+                    PcmResampler.downsample2to1(rawCapture16k, r, pcm8kFrame)
+                } else {
+                    val r = readExactFrame(audioRecord, pcm8kFrame)
+                    if (r <= 0) continue
+                    r
+                }
 
-                val level = computeNormalizedRms(pcmFrame, read)
+                val level = computeNormalizedRms(pcm8kFrame, read8k)
                 smoothed = if (level > smoothed) smoothed * 0.35f + level * 0.65f else smoothed * 0.72f + level * 0.28f
 
                 val now = System.currentTimeMillis()
@@ -230,7 +243,7 @@ class MicLoopbackEngine(
 
                 val encodedFrame = ShortArray(SAMPLES_PER_FRAME)
                 if (gateOpen) {
-                    val encodedLen = G711MuLawCodec.encode(pcmFrame, read, muLawFrame)
+                    val encodedLen = G711MuLawCodec.encode(pcm8kFrame, read8k, muLawFrame)
                     G711MuLawCodec.decode(muLawFrame, 0, encodedLen, encodedFrame)
                 }
                 if (delayQueue.remainingCapacity() == 0) {
@@ -239,7 +252,17 @@ class MicLoopbackEngine(
                 delayQueue.offer(encodedFrame)
 
                 val playbackFrame = delayQueue.poll() ?: silenceFrame
-                audioTrack.write(playbackFrame, 0, playbackFrame.size, AudioTrack.WRITE_BLOCKING)
+                if (trkIs16k) {
+                    prevUpsample = PcmResampler.upsample1to2(
+                        in8k = playbackFrame,
+                        inCount = playbackFrame.size,
+                        out16k = upsample16k,
+                        prevSample = prevUpsample
+                    )
+                    audioTrack.write(upsample16k, 0, playbackFrame.size * 2, AudioTrack.WRITE_BLOCKING)
+                } else {
+                    audioTrack.write(playbackFrame, 0, playbackFrame.size, AudioTrack.WRITE_BLOCKING)
+                }
             }
         } finally {
             runCatching { audioRecord.stop() }
@@ -253,9 +276,11 @@ class MicLoopbackEngine(
 
     @SuppressLint("MissingPermission")
     private fun runRecord4sAndReplay() {
-        val audioRecord = createAudioRecord()
+        val (audioRecord, recordRate) = createAudioRecordWithFallback()
+        val recIs16k = recordRate == AudioStreamEngine.FALLBACK_SAMPLE_RATE
         val recordedMuLawFrames = ArrayList<ByteArray>(RECORD_4S_FRAMES)
-        val pcmFrame = ShortArray(SAMPLES_PER_FRAME)
+        val rawCapture16k = ShortArray(SAMPLES_PER_FRAME * 2)
+        val pcm8kFrame = ShortArray(SAMPLES_PER_FRAME)
         val muLawScratch = ByteArray(SAMPLES_PER_FRAME)
         val silenceMuLaw = ByteArray(SAMPLES_PER_FRAME) { 0xFF.toByte() } // mu-Law zero
         var lastVoiceMs = 0L
@@ -265,10 +290,17 @@ class MicLoopbackEngine(
             audioRecord.startRecording()
             for (frameIdx in 0 until RECORD_4S_FRAMES) {
                 if (!isRunningFlag.get() || Thread.currentThread().isInterrupted) return
-                val read = readExactFrame(audioRecord, pcmFrame)
-                if (read <= 0) continue
+                val read8k = if (recIs16k) {
+                    val r = readExactFrame(audioRecord, rawCapture16k)
+                    if (r <= 0) continue
+                    PcmResampler.downsample2to1(rawCapture16k, r, pcm8kFrame)
+                } else {
+                    val r = readExactFrame(audioRecord, pcm8kFrame)
+                    if (r <= 0) continue
+                    r
+                }
 
-                val level = computeNormalizedRms(pcmFrame, read)
+                val level = computeNormalizedRms(pcm8kFrame, read8k)
                 smoothed = if (level > smoothed) smoothed * 0.35f + level * 0.65f else smoothed * 0.72f + level * 0.28f
 
                 val now = System.currentTimeMillis()
@@ -281,7 +313,7 @@ class MicLoopbackEngine(
                 }
 
                 if (gateOpen) {
-                    val len = G711MuLawCodec.encode(pcmFrame, read, muLawScratch)
+                    val len = G711MuLawCodec.encode(pcm8kFrame, read8k, muLawScratch)
                     recordedMuLawFrames.add(muLawScratch.copyOf(len))
                 } else {
                     recordedMuLawFrames.add(silenceMuLaw)
@@ -306,15 +338,23 @@ class MicLoopbackEngine(
 
         if (!isRunningFlag.get() || recordedMuLawFrames.isEmpty()) return
 
-        val audioTrack = createAudioTrack()
-        val decodedFrame = ShortArray(SAMPLES_PER_FRAME)
+        val (audioTrack, trackRate) = createAudioTrackWithFallback()
+        val trkIs16k = trackRate == AudioStreamEngine.FALLBACK_SAMPLE_RATE
+        val decoded8k = ShortArray(SAMPLES_PER_FRAME)
+        val upsample16k = ShortArray(SAMPLES_PER_FRAME * 2)
+        var prevUpsample: Short = 0
         try {
             audioTrack.play()
             recordedMuLawFrames.forEachIndexed { idx, muBytes ->
                 if (!isRunningFlag.get() || Thread.currentThread().isInterrupted) return
-                val count = minOf(muBytes.size, decodedFrame.size)
-                G711MuLawCodec.decode(muBytes, 0, count, decodedFrame)
-                audioTrack.write(decodedFrame, 0, count, AudioTrack.WRITE_BLOCKING)
+                val count = minOf(muBytes.size, decoded8k.size)
+                G711MuLawCodec.decode(muBytes, 0, count, decoded8k)
+                if (trkIs16k) {
+                    prevUpsample = PcmResampler.upsample1to2(decoded8k, count, upsample16k, prevUpsample)
+                    audioTrack.write(upsample16k, 0, count * 2, AudioTrack.WRITE_BLOCKING)
+                } else {
+                    audioTrack.write(decoded8k, 0, count, AudioTrack.WRITE_BLOCKING)
+                }
                 val progress = (idx + 1).toFloat() / recordedMuLawFrames.size.toFloat()
                 _state.update {
                     it.copy(
@@ -335,56 +375,66 @@ class MicLoopbackEngine(
     }
 
     @SuppressLint("MissingPermission")
-    private fun createAudioRecord(): AudioRecord {
-        val minBuf = AudioRecord.getMinBufferSize(
-            SAMPLE_RATE,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT
-        )
-        val bufferSize = maxOf(minBuf, FRAME_BYTES_PCM * 2)
-        val record = AudioRecord(
-            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-            SAMPLE_RATE,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
-            bufferSize
-        )
-        if (record.state != AudioRecord.STATE_INITIALIZED) {
+    private fun createAudioRecordWithFallback(): Pair<AudioRecord, Int> {
+        val candidates = intArrayOf(SAMPLE_RATE, AudioStreamEngine.FALLBACK_SAMPLE_RATE)
+        for (rate in candidates) {
+            val minBuf = AudioRecord.getMinBufferSize(
+                rate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            )
+            if (minBuf <= 0) continue
+            val frameBytes = (if (rate == SAMPLE_RATE) SAMPLES_PER_FRAME else SAMPLES_PER_FRAME * 2) * 2
+            val bufferSize = maxOf(minBuf, frameBytes * 4)
+            val record = AudioRecord(
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                rate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                bufferSize
+            )
+            if (record.state == AudioRecord.STATE_INITIALIZED) {
+                return record to rate
+            }
             runCatching { record.release() }
-            throw IllegalStateException("AudioRecord gagal diinisialisasi")
         }
-        return record
+        throw IllegalStateException("AudioRecord gagal diinisialisasi")
     }
 
-    private fun createAudioTrack(): AudioTrack {
-        val minBuf = AudioTrack.getMinBufferSize(
-            SAMPLE_RATE,
-            AudioFormat.CHANNEL_OUT_MONO,
-            AudioFormat.ENCODING_PCM_16BIT
-        )
-        val bufferSize = maxOf(minBuf, FRAME_BYTES_PCM * 2)
-        val attrs = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-            .build()
-        val format = AudioFormat.Builder()
-            .setSampleRate(SAMPLE_RATE)
-            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-            .build()
+    private fun createAudioTrackWithFallback(): Pair<AudioTrack, Int> {
+        val candidates = intArrayOf(SAMPLE_RATE, AudioStreamEngine.FALLBACK_SAMPLE_RATE)
+        for (rate in candidates) {
+            val minBuf = AudioTrack.getMinBufferSize(
+                rate,
+                AudioFormat.CHANNEL_OUT_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            )
+            if (minBuf <= 0) continue
+            val frameBytes = (if (rate == SAMPLE_RATE) SAMPLES_PER_FRAME else SAMPLES_PER_FRAME * 2) * 2
+            val bufferSize = maxOf(minBuf, frameBytes * 4)
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+            val format = AudioFormat.Builder()
+                .setSampleRate(rate)
+                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .build()
 
-        val track = AudioTrack.Builder()
-            .setAudioAttributes(attrs)
-            .setAudioFormat(format)
-            .setBufferSizeInBytes(bufferSize)
-            .setTransferMode(AudioTrack.MODE_STREAM)
-            .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
-            .build()
-        if (track.state != AudioTrack.STATE_INITIALIZED) {
+            val track = AudioTrack.Builder()
+                .setAudioAttributes(attrs)
+                .setAudioFormat(format)
+                .setBufferSizeInBytes(bufferSize)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+                .build()
+            if (track.state == AudioTrack.STATE_INITIALIZED) {
+                return track to rate
+            }
             runCatching { track.release() }
-            throw IllegalStateException("AudioTrack gagal diinisialisasi")
         }
-        return track
+        throw IllegalStateException("AudioTrack gagal diinisialisasi")
     }
 
     private fun readExactFrame(record: AudioRecord, target: ShortArray): Int {

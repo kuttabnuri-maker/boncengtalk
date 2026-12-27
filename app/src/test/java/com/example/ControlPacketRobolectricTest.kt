@@ -93,4 +93,13 @@ class ControlPacketRobolectricTest {
         assertNull(IntercomPacketProtocol.parseQrPin("INVALID"))
         assertNull(IntercomPacketProtocol.parseQrPin("BONCENGTALK:12"))
     }
+
+    @Test
+    fun speakerNoticePacket_roundTrip_coexistsWithControlPackets() {
+        val notice = IntercomPacketProtocol.buildSpeakerNoticePacket(senderId = 3)
+        assertTrue(IntercomPacketProtocol.isControlPacket(notice))
+        assertFalse(IntercomPacketProtocol.isRosterPacket(notice))
+        assertEquals(3, IntercomPacketProtocol.parseSpeakerNoticeSenderId(notice))
+        assertNull(IntercomPacketProtocol.parseControlPacket(notice))
+    }
 }

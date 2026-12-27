@@ -196,13 +196,17 @@ class AudioRouter(private val context: Context) {
             AudioOutputMode.PHONE_SPEAKER -> speakerDevice ?: earpieceDevice
         }
 
+        val currentDevice = audioManager.communicationDevice
         if (targetDevice != null) {
+            if (currentDevice?.id == targetDevice.id) {
+                return
+            }
             val result = runCatching { audioManager.setCommunicationDevice(targetDevice) }.getOrDefault(false)
             Log.d(
                 TAG,
                 "API31+ setCommunicationDevice(${targetDevice.productName}, type=${targetDevice.type}) -> $result"
             )
-        } else {
+        } else if (currentDevice != null) {
             runCatching { audioManager.clearCommunicationDevice() }
         }
     }
@@ -216,28 +220,38 @@ class AudioRouter(private val context: Context) {
         when (mode) {
             AudioOutputMode.AUTO_BLUETOOTH -> {
                 if (hasBluetooth) {
-                    audioManager.isSpeakerphoneOn = false
+                    if (audioManager.isSpeakerphoneOn) {
+                        audioManager.isSpeakerphoneOn = false
+                    }
                     if (!audioManager.isBluetoothScoOn) {
                         audioManager.startBluetoothSco()
                         audioManager.isBluetoothScoOn = true
                     }
                 } else if (hasWired) {
                     stopLegacySco()
-                    audioManager.isSpeakerphoneOn = false
+                    if (audioManager.isSpeakerphoneOn) {
+                        audioManager.isSpeakerphoneOn = false
+                    }
                 } else {
                     stopLegacySco()
-                    audioManager.isSpeakerphoneOn = true
+                    if (!audioManager.isSpeakerphoneOn) {
+                        audioManager.isSpeakerphoneOn = true
+                    }
                 }
             }
 
             AudioOutputMode.WIRED_HEADSET -> {
                 stopLegacySco()
-                audioManager.isSpeakerphoneOn = false
+                if (audioManager.isSpeakerphoneOn) {
+                    audioManager.isSpeakerphoneOn = false
+                }
             }
 
             AudioOutputMode.PHONE_SPEAKER -> {
                 stopLegacySco()
-                audioManager.isSpeakerphoneOn = true
+                if (!audioManager.isSpeakerphoneOn) {
+                    audioManager.isSpeakerphoneOn = true
+                }
             }
         }
     }
@@ -247,8 +261,8 @@ class AudioRouter(private val context: Context) {
         runCatching {
             if (audioManager.isBluetoothScoOn) {
                 audioManager.isBluetoothScoOn = false
+                audioManager.stopBluetoothSco()
             }
-            audioManager.stopBluetoothSco()
         }
     }
 
