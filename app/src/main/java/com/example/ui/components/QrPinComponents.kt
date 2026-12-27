@@ -898,7 +898,7 @@ fun SosAlertDialog(
                     .testTag("sos_dismiss_button")
             ) {
                 Text(
-                    text = if (alert.senderName.contains("(Sim)")) "Tutup Tes" else "Tutup",
+                    text = "Tutup",
                     color = Color.White,
                     fontWeight = FontWeight.Bold
                 )

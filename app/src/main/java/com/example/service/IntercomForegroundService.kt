@@ -44,6 +44,7 @@ import com.example.network.IntercomRole
 import com.example.network.IntercomUiState
 import com.example.network.NearbyIntercomManager
 import com.example.network.QuickSignalCode
+import com.example.network.RiderRole
 import com.example.network.SignalQuality
 import com.example.network.TalkMode
 import com.example.network.defaultDeviceDisplayName
@@ -101,9 +102,12 @@ class IntercomForegroundService : Service() {
         const val ACTION_CANCEL_SOS = "com.example.action.CANCEL_SOS"
         const val ACTION_SET_ROGER_BEEP = "com.example.action.SET_ROGER_BEEP"
         const val ACTION_SET_AUTO_DUCKING = "com.example.action.SET_AUTO_DUCKING"
+        const val ACTION_SET_RIDER_PROFILE = "com.example.action.SET_RIDER_PROFILE"
         const val ACTION_DISCONNECT = "com.example.action.DISCONNECT"
 
         const val EXTRA_DEVICE_NAME = "extra_device_name"
+        const val EXTRA_RIDER_ROLE = "extra_rider_role"
+        const val EXTRA_MOTOR_NAME = "extra_motor_name"
         const val EXTRA_ROOM_PIN = "extra_room_pin"
         const val EXTRA_TALK_MODE = "extra_talk_mode"
         const val EXTRA_PTT_PRESSED = "extra_ptt_pressed"
@@ -113,18 +117,34 @@ class IntercomForegroundService : Service() {
         const val EXTRA_ROGER_BEEP = "extra_roger_beep"
         const val EXTRA_AUTO_DUCKING = "extra_auto_ducking"
 
-        fun createStartHostIntent(context: Context, riderName: String, roomPin: String): Intent =
+        fun createStartHostIntent(
+            context: Context,
+            riderName: String,
+            roomPin: String,
+            riderRole: RiderRole,
+            motorName: String
+        ): Intent =
             Intent(context, IntercomForegroundService::class.java).apply {
                 action = ACTION_START_HOST
                 putExtra(EXTRA_DEVICE_NAME, riderName)
                 putExtra(EXTRA_ROOM_PIN, roomPin)
+                putExtra(EXTRA_RIDER_ROLE, riderRole.code)
+                putExtra(EXTRA_MOTOR_NAME, motorName)
             }
 
-        fun createStartMemberIntent(context: Context, riderName: String, roomPin: String): Intent =
+        fun createStartMemberIntent(
+            context: Context,
+            riderName: String,
+            roomPin: String,
+            riderRole: RiderRole,
+            motorName: String
+        ): Intent =
             Intent(context, IntercomForegroundService::class.java).apply {
                 action = ACTION_START_MEMBER
                 putExtra(EXTRA_DEVICE_NAME, riderName)
                 putExtra(EXTRA_ROOM_PIN, roomPin)
+                putExtra(EXTRA_RIDER_ROLE, riderRole.code)
+                putExtra(EXTRA_MOTOR_NAME, motorName)
             }
 
         fun createDisconnectIntent(context: Context): Intent =
@@ -249,19 +269,21 @@ class IntercomForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START_HOST -> {
-                val name = intent.getStringExtra(EXTRA_DEVICE_NAME)
-                    ?: IntercomServiceStateHolder.state.value.localDeviceName
-                val pin = intent.getStringExtra(EXTRA_ROOM_PIN)
-                    ?: IntercomServiceStateHolder.state.value.roomPin
-                startIntercomAs(IntercomRole.HOST_ROAD_CAPTAIN, name, pin)
+                val state = IntercomServiceStateHolder.state.value
+                val name = intent.getStringExtra(EXTRA_DEVICE_NAME) ?: state.localDeviceName
+                val pin = intent.getStringExtra(EXTRA_ROOM_PIN) ?: state.roomPin
+                val role = intent.getStringExtra(EXTRA_RIDER_ROLE)?.let { RiderRole.fromCode(it) } ?: state.riderRole
+                val motor = intent.getStringExtra(EXTRA_MOTOR_NAME) ?: state.motorName
+                startIntercomAs(IntercomRole.HOST_ROAD_CAPTAIN, name, pin, role, motor)
             }
 
             ACTION_START_MEMBER -> {
-                val name = intent.getStringExtra(EXTRA_DEVICE_NAME)
-                    ?: IntercomServiceStateHolder.state.value.localDeviceName
-                val pin = intent.getStringExtra(EXTRA_ROOM_PIN)
-                    ?: IntercomServiceStateHolder.state.value.roomPin
-                startIntercomAs(IntercomRole.MEMBER_RIDER, name, pin)
+                val state = IntercomServiceStateHolder.state.value
+                val name = intent.getStringExtra(EXTRA_DEVICE_NAME) ?: state.localDeviceName
+                val pin = intent.getStringExtra(EXTRA_ROOM_PIN) ?: state.roomPin
+                val role = intent.getStringExtra(EXTRA_RIDER_ROLE)?.let { RiderRole.fromCode(it) } ?: state.riderRole
+                val motor = intent.getStringExtra(EXTRA_MOTOR_NAME) ?: state.motorName
+                startIntercomAs(IntercomRole.MEMBER_RIDER, name, pin, role, motor)
             }
 
             ACTION_TOGGLE_MUTE -> toggleMute()
@@ -312,6 +334,14 @@ class IntercomForegroundService : Service() {
                 IntercomServiceStateHolder.updateState { it.copy(autoDuckingEnabled = enabled) }
             }
 
+            ACTION_SET_RIDER_PROFILE -> {
+                val state = IntercomServiceStateHolder.state.value
+                val role = intent.getStringExtra(EXTRA_RIDER_ROLE)?.let { RiderRole.fromCode(it) } ?: state.riderRole
+                val motor = intent.getStringExtra(EXTRA_MOTOR_NAME) ?: state.motorName
+                nearbyManager.setRiderProfile(role, motor)
+                IntercomServiceStateHolder.updateState { it.copy(riderRole = role, motorName = motor) }
+            }
+
             ACTION_DISCONNECT -> stopSessionAndService()
         }
 
@@ -353,14 +383,23 @@ class IntercomForegroundService : Service() {
         super.onDestroy()
     }
 
-    fun startIntercomAs(role: IntercomRole, riderName: String, roomPin: String) {
+    fun startIntercomAs(
+        role: IntercomRole,
+        riderName: String,
+        roomPin: String,
+        riderRole: RiderRole,
+        motorName: String
+    ) {
         val cleanName = riderName.trim().ifBlank { defaultDeviceDisplayName() }
+        val cleanMotor = motorName.trim().take(32)
         val cleanPin = IntercomPacketProtocol.sanitizePin(roomPin)
             .takeIf { IntercomPacketProtocol.isValidPin(it) }
             ?: IntercomPacketProtocol.generateRandomRoomPin()
         IntercomServiceStateHolder.updateState {
             it.copy(
                 localDeviceName = cleanName,
+                riderRole = riderRole,
+                motorName = cleanMotor,
                 roomPin = cleanPin,
                 role = role,
                 errorMessage = null,
@@ -374,8 +413,8 @@ class IntercomForegroundService : Service() {
         acquireWakeAndWifiLocks()
 
         when (role) {
-            IntercomRole.HOST_ROAD_CAPTAIN -> nearbyManager.startAsHost(cleanName, cleanPin)
-            IntercomRole.MEMBER_RIDER -> nearbyManager.startAsMember(cleanName, cleanPin)
+            IntercomRole.HOST_ROAD_CAPTAIN -> nearbyManager.startAsHost(cleanName, cleanPin, riderRole, cleanMotor)
+            IntercomRole.MEMBER_RIDER -> nearbyManager.startAsMember(cleanName, cleanPin, riderRole, cleanMotor)
             IntercomRole.NONE -> stopSessionAndService()
         }
     }
@@ -430,26 +469,28 @@ class IntercomForegroundService : Service() {
     }
 
     fun sendQuickSignal(code: QuickSignalCode) {
-        val sender = IntercomServiceStateHolder.state.value.localDeviceName
+        val state = IntercomServiceStateHolder.state.value
         val alert = ControlAlert(
             type = "SIGNAL",
-            senderName = sender,
+            senderName = state.localDeviceName,
+            role = state.riderRole.code,
             code = code.name,
             timestampMs = System.currentTimeMillis()
         )
         nearbyManager.sendControlAlert(alert)
         showTransientSignalBanner(alert)
-        if (IntercomServiceStateHolder.state.value.rogerBeepEnabled) {
+        if (state.rogerBeepEnabled) {
             voiceFeedback.playRogerBeep(started = true)
         }
     }
 
     fun triggerLocalSos() {
         val coords = resolveLatestCoordinates()
-        val sender = IntercomServiceStateHolder.state.value.localDeviceName
+        val state = IntercomServiceStateHolder.state.value
         val alert = ControlAlert(
             type = "SOS",
-            senderName = sender,
+            senderName = state.localDeviceName,
+            role = state.riderRole.code,
             code = "SOS",
             lat = coords?.first,
             lng = coords?.second,
@@ -535,10 +576,13 @@ class IntercomForegroundService : Service() {
         if (netState.status != ConnectionStatus.CONNECTED) return
         val coords = resolveLatestCoordinates() ?: return
         val gps = rideTracker.state.value
+        val uiState = IntercomServiceStateHolder.state.value
         nearbyManager.sendGpsTelemetry(
             RiderLocation(
                 id = "rider_${netState.localSenderId}",
-                name = IntercomServiceStateHolder.state.value.localDeviceName,
+                name = uiState.localDeviceName,
+                role = uiState.riderRole.code,
+                motorName = uiState.motorName,
                 lat = coords.first,
                 lng = coords.second,
                 speedKmh = gps.speedKmh,

@@ -24,6 +24,8 @@ data class TrackPoint(
 data class RiderLocation(
     val id: String,
     val name: String,
+    val role: String = "RIDER",
+    val motorName: String = "",
     val lat: Double,
     val lng: Double,
     val speedKmh: Float = 0f,

@@ -195,6 +195,10 @@ class NearbyIntercomManager(
     private var hasConnectedOnceInSession = false
     private var activeRole: IntercomRole = IntercomRole.NONE
     private var activeLocalName: String = defaultDeviceDisplayName()
+    @Volatile
+    private var activeRiderRole: RiderRole = RiderRole.RIDER
+    @Volatile
+    private var activeMotorName: String = ""
     private var activeServiceId: String = SERVICE_ID
     private var reconnectJob: Job? = null
     private var reconnectAttempts = 0
@@ -366,11 +370,22 @@ class NearbyIntercomManager(
 
     fun getAggregateBandwidth(): SignalQuality = _networkState.value.aggregateBandwidth
 
-    fun startAsHost(localName: String, roomPin: String = "") {
+    fun setRiderProfile(role: RiderRole, motorName: String) {
+        activeRiderRole = role
+        activeMotorName = motorName.trim().take(32)
+        if (activeRole == IntercomRole.HOST_ROAD_CAPTAIN && hostConnectedRiders.isNotEmpty()) {
+            publishHostState()
+            broadcastRosterToAllRiders()
+        }
+    }
+
+    fun startAsHost(localName: String, roomPin: String = "", riderRole: RiderRole = RiderRole.KETUA, motorName: String = "") {
         disconnectInternal(resetState = false)
         txDroppedCount.set(0L)
         activeRole = IntercomRole.HOST_ROAD_CAPTAIN
         activeLocalName = localName.ifBlank { defaultDeviceDisplayName() }
+        activeRiderRole = riderRole
+        activeMotorName = motorName.trim().take(32)
         activeServiceId = if (IntercomPacketProtocol.isValidPin(roomPin)) {
             IntercomPacketProtocol.buildServiceId(roomPin)
         } else {
@@ -389,11 +404,13 @@ class NearbyIntercomManager(
         startAdvertisingInternal()
     }
 
-    fun startAsMember(localName: String, roomPin: String = "") {
+    fun startAsMember(localName: String, roomPin: String = "", riderRole: RiderRole = RiderRole.RIDER, motorName: String = "") {
         disconnectInternal(resetState = false)
         txDroppedCount.set(0L)
         activeRole = IntercomRole.MEMBER_RIDER
         activeLocalName = localName.ifBlank { defaultDeviceDisplayName() }
+        activeRiderRole = riderRole
+        activeMotorName = motorName.trim().take(32)
         activeServiceId = if (IntercomPacketProtocol.isValidPin(roomPin)) {
             IntercomPacketProtocol.buildServiceId(roomPin)
         } else {
@@ -416,7 +433,11 @@ class NearbyIntercomManager(
      */
     fun sendControlAlert(alert: ControlAlert) {
         val packet = IntercomPacketProtocol.buildControlPacket(
-            alert.copy(senderName = activeLocalName, timestampMs = System.currentTimeMillis())
+            alert.copy(
+                senderName = activeLocalName,
+                role = activeRiderRole.code,
+                timestampMs = System.currentTimeMillis()
+            )
         )
         when (activeRole) {
             IntercomRole.HOST_ROAD_CAPTAIN -> {
@@ -490,6 +511,8 @@ class NearbyIntercomManager(
         val stampedLocation = location.copy(
             id = canonicalId,
             name = activeLocalName,
+            role = activeRiderRole.code,
+            motorName = activeMotorName,
             lastUpdatedMs = System.currentTimeMillis()
         )
         val packet = IntercomPacketProtocol.buildGpsPacket(stampedLocation)
@@ -807,9 +830,16 @@ class NearbyIntercomManager(
         if (activeRole == IntercomRole.HOST_ROAD_CAPTAIN) {
             val senderInfo = hostConnectedRiders[senderEndpointId] ?: return
             val canonicalId = "rider_${senderInfo.senderId}"
+            val parsedRole = RiderRole.fromCode(parsed.role)
+            if (senderInfo.riderRole != parsedRole) {
+                hostConnectedRiders[senderEndpointId] = senderInfo.copy(riderRole = parsedRole)
+                publishHostState()
+                broadcastRosterToAllRiders()
+            }
             val stamped = parsed.copy(
                 id = canonicalId,
                 name = senderInfo.displayName.ifBlank { parsed.name },
+                role = parsedRole.code,
                 lastUpdatedMs = nowMs
             )
             endpointToRiderLocationKey[senderEndpointId] = canonicalId
@@ -877,6 +907,7 @@ class NearbyIntercomManager(
         senderId = IntercomPacketProtocol.HOST_SENDER_ID,
         endpointId = "HOST_LOCAL",
         displayName = activeLocalName,
+        riderRole = activeRiderRole,
         isHost = true,
         isLocalUser = true,
         signalQuality = SignalQuality.HIGH

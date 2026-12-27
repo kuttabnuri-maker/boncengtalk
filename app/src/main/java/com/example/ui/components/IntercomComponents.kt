@@ -40,11 +40,13 @@ import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.SportsMotorsports
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -78,9 +80,9 @@ import com.example.network.AudioDiagnostics
 import com.example.network.AudioOutputMode
 import com.example.network.AudioRouteState
 import com.example.network.ConnectionStatus
-import com.example.network.DspStatus
 import com.example.network.IntercomRole
 import com.example.network.RiderInfo
+import com.example.network.RiderRole
 import com.example.network.SignalQuality
 import com.example.network.TalkMode
 import com.example.ui.theme.BoncengerCyan
@@ -100,6 +102,7 @@ fun CockpitStatusHeader(
     connectionStatus: ConnectionStatus,
     signalQuality: SignalQuality,
     batteryPercent: Int,
+    onScanQrClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val (statusLabel, statusColor) = when (connectionStatus) {
@@ -122,7 +125,7 @@ fun CockpitStatusHeader(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Column {
+        Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     modifier = Modifier
@@ -132,22 +135,26 @@ fun CockpitStatusHeader(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = stringResource(R.string.app_name).uppercase(),
+                    text = stringResource(R.string.app_name),
                     style = MaterialTheme.typography.headlineSmall,
-                    color = MaterialTheme.colorScheme.onBackground
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             Text(
                 text = statusLabel,
                 style = MaterialTheme.typography.labelMedium,
                 color = statusColor,
-                modifier = Modifier.padding(start = 18.dp, top = 2.dp)
+                modifier = Modifier.padding(start = 18.dp, top = 2.dp),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             if (connectionStatus == ConnectionStatus.CONNECTED) {
                 Surface(
@@ -156,9 +163,9 @@ fun CockpitStatusHeader(
                     border = BorderStroke(1.dp, CockpitSurfaceBorder)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         SignalBarsCanvas(quality = signalQuality)
                         Text(
@@ -181,7 +188,7 @@ fun CockpitStatusHeader(
                 border = BorderStroke(1.dp, CockpitSurfaceBorder)
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
@@ -199,6 +206,20 @@ fun CockpitStatusHeader(
                         text = "$batteryPercent%",
                         style = MaterialTheme.typography.labelSmall,
                         color = batteryColor
+                    )
+                }
+            }
+
+            if (onScanQrClick != null) {
+                IconButton(
+                    onClick = onScanQrClick,
+                    modifier = Modifier.testTag("header_scan_qr_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.QrCodeScanner,
+                        contentDescription = stringResource(R.string.pin_scan_qr_button),
+                        tint = LiveEmerald,
+                        modifier = Modifier.size(24.dp)
                     )
                 }
             }
@@ -406,18 +427,27 @@ private fun RiderRosterRow(rider: RiderInfo) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            if (rider.isHost) {
-                Surface(
-                    shape = MaterialTheme.shapes.small,
-                    color = RiderAmberContainer
-                ) {
-                    Text(
-                        text = "HOST",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = RiderAmber,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
-                }
+            val roleAccent = when (rider.riderRole) {
+                RiderRole.KETUA -> RiderAmber
+                RiderRole.SWEEPER -> BoncengerCyan
+                RiderRole.RIDER -> TextSecondary
+            }
+            val roleBg = when (rider.riderRole) {
+                RiderRole.KETUA -> RiderAmberContainer
+                RiderRole.SWEEPER -> BoncengerCyan.copy(alpha = 0.16f)
+                RiderRole.RIDER -> CockpitSurfaceElevated
+            }
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = roleBg
+            ) {
+                Text(
+                    text = rider.riderRole.label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = roleAccent,
+                    fontWeight = if (rider.riderRole != RiderRole.RIDER) FontWeight.Bold else FontWeight.Medium,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                )
             }
 
             if (rider.isSpeaking) {
@@ -931,7 +961,6 @@ fun GiantVoiceControlButton(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun VoxWindFilterCard(
     micLevel: Float,
@@ -939,7 +968,6 @@ fun VoxWindFilterCard(
     isMuted: Boolean,
     talkMode: TalkMode,
     isTransmitting: Boolean,
-    dspStatus: DspStatus,
     onVoxThresholdChange: (Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -957,94 +985,77 @@ fun VoxWindFilterCard(
         else -> RiderAmber
     }
 
-    Surface(
+    Column(
         modifier = modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, CockpitSurfaceBorder)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Rounded.Air,
-                        contentDescription = stringResource(R.string.vox_title),
-                        tint = RiderAmber,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = stringResource(R.string.vox_title),
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-
-                Text(
-                    text = "$thresholdPct%",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = RiderAmber
-                )
-            }
-
-            LiveMicMeterCanvas(
-                micLevel = if (isMuted) 0f else micLevel,
-                voxThreshold = voxThreshold,
-                showThresholdLine = talkMode == TalkMode.ALWAYS_ON_VOX,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(26.dp)
-            )
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
-            ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
-                    imageVector = Icons.Rounded.GraphicEq,
-                    contentDescription = null,
-                    tint = statusColor,
-                    modifier = Modifier.size(16.dp)
+                    imageVector = Icons.Rounded.Air,
+                    contentDescription = stringResource(R.string.vox_title),
+                    tint = RiderAmber,
+                    modifier = Modifier.size(20.dp)
                 )
-                Spacer(modifier = Modifier.width(6.dp))
+                Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = statusText,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = statusColor
+                    text = stringResource(R.string.vox_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface
                 )
             }
 
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                DspBadge("G711", true)
-                DspBadge("AEC", dspStatus.aecEnabled)
-                DspBadge("NS", dspStatus.nsEnabled)
-                DspBadge("AGC", dspStatus.agcEnabled)
-            }
-
-            Slider(
-                value = voxThreshold,
-                onValueChange = onVoxThresholdChange,
-                valueRange = 0f..1f,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("vox_threshold_slider"),
-                colors = SliderDefaults.colors(
-                    thumbColor = RiderAmber,
-                    activeTrackColor = RiderAmber,
-                    inactiveTrackColor = CockpitSurfaceElevated
-                )
+            Text(
+                text = "$thresholdPct%",
+                style = MaterialTheme.typography.titleMedium,
+                color = RiderAmber
             )
         }
+
+        LiveMicMeterCanvas(
+            micLevel = if (isMuted) 0f else micLevel,
+            voxThreshold = voxThreshold,
+            showThresholdLine = talkMode == TalkMode.ALWAYS_ON_VOX,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(26.dp)
+        )
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.GraphicEq,
+                contentDescription = null,
+                tint = statusColor,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = statusText,
+                style = MaterialTheme.typography.labelMedium,
+                color = statusColor
+            )
+        }
+
+        Slider(
+            value = voxThreshold,
+            onValueChange = onVoxThresholdChange,
+            valueRange = 0f..1f,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("vox_threshold_slider"),
+            colors = SliderDefaults.colors(
+                thumbColor = RiderAmber,
+                activeTrackColor = RiderAmber,
+                inactiveTrackColor = CockpitSurfaceElevated
+            )
+        )
     }
 }
 
@@ -1094,22 +1105,6 @@ private fun LiveMicMeterCanvas(
                 strokeWidth = 3.dp.toPx()
             )
         }
-    }
-}
-
-@Composable
-private fun DspBadge(label: String, enabled: Boolean) {
-    Surface(
-        shape = MaterialTheme.shapes.small,
-        color = if (enabled) LiveEmeraldContainer else CockpitSurfaceElevated,
-        border = BorderStroke(1.dp, if (enabled) LiveEmerald.copy(alpha = 0.6f) else CockpitSurfaceBorder)
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = if (enabled) LiveEmerald else TextSecondary,
-            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
-        )
     }
 }
 

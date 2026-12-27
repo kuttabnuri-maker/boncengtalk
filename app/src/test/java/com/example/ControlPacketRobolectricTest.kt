@@ -4,6 +4,7 @@ import com.example.network.ControlAlert
 import com.example.network.IntercomPacketProtocol
 import com.example.network.QuickSignalCode
 import com.example.network.RiderInfo
+import com.example.network.RiderRole
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -21,6 +22,7 @@ class ControlPacketRobolectricTest {
         val signal = ControlAlert(
             type = "SIGNAL",
             senderName = "Raka",
+            role = RiderRole.KETUA.code,
             code = QuickSignalCode.HAZARD.name,
             timestampMs = 1_700_000_000_000L
         )
@@ -35,6 +37,7 @@ class ControlPacketRobolectricTest {
         assertNotNull(parsed)
         assertFalse(parsed!!.isSos)
         assertEquals("Raka", parsed.senderName)
+        assertEquals(RiderRole.KETUA, parsed.riderRole)
         assertEquals(QuickSignalCode.HAZARD, parsed.quickSignal)
         assertEquals(
             "Raka melaporkan bahaya di depan, harap waspada",
@@ -47,6 +50,7 @@ class ControlPacketRobolectricTest {
         val sos = ControlAlert(
             type = "SOS",
             senderName = "Budi - NMAX",
+            role = RiderRole.SWEEPER.code,
             code = "SOS",
             lat = -6.917464,
             lng = 107.619123,
@@ -61,6 +65,7 @@ class ControlPacketRobolectricTest {
         assertNotNull(parsed)
         assertTrue(parsed!!.isSos)
         assertEquals("Budi - NMAX", parsed.senderName)
+        assertEquals(RiderRole.SWEEPER, parsed.riderRole)
         assertEquals(-6.917464, parsed.lat!!, 0.00001)
         assertEquals(107.619123, parsed.lng!!, 0.00001)
         assertEquals("Darurat! Budi - NMAX mengaktifkan sinyal SOS!", parsed.displayMessage)
@@ -69,8 +74,20 @@ class ControlPacketRobolectricTest {
     @Test
     fun rosterPacket_notConfusedWithControlPacket() {
         val roster = listOf(
-            RiderInfo(senderId = 0, endpointId = "host", displayName = "Captain", isHost = true),
-            RiderInfo(senderId = 1, endpointId = "r1", displayName = "Raka", isHost = false)
+            RiderInfo(
+                senderId = 0,
+                endpointId = "host",
+                displayName = "Captain",
+                riderRole = RiderRole.KETUA,
+                isHost = true
+            ),
+            RiderInfo(
+                senderId = 1,
+                endpointId = "r1",
+                displayName = "Raka",
+                riderRole = RiderRole.SWEEPER,
+                isHost = false
+            )
         )
         val rosterBytes = IntercomPacketProtocol.buildRosterPacket(roster)
 
@@ -80,6 +97,24 @@ class ControlPacketRobolectricTest {
         val parsed = IntercomPacketProtocol.parseRosterPacket(rosterBytes, localDisplayName = "Raka")
         assertEquals(2, parsed.size)
         assertEquals("Captain", parsed[0].displayName)
+        assertEquals(RiderRole.KETUA, parsed[0].riderRole)
+        assertEquals(RiderRole.SWEEPER, parsed[1].riderRole)
+        assertTrue(parsed[1].isLocalUser)
+    }
+
+    @Test
+    fun rosterPacket_backwardCompatibleWithLegacyThreePartLines() {
+        val legacyBody = "0|1|Captain\n1|0|Dina".toByteArray(Charsets.UTF_8)
+        val legacyPacket = ByteArray(1 + legacyBody.size)
+        legacyPacket[0] = IntercomPacketProtocol.PACKET_TYPE_ROSTER
+        System.arraycopy(legacyBody, 0, legacyPacket, 1, legacyBody.size)
+
+        val parsed = IntercomPacketProtocol.parseRosterPacket(legacyPacket, localDisplayName = "Dina")
+        assertEquals(2, parsed.size)
+        assertEquals(RiderRole.RIDER, parsed[0].riderRole)
+        assertTrue(parsed[0].isHost)
+        assertEquals("Dina", parsed[1].displayName)
+        assertEquals(RiderRole.RIDER, parsed[1].riderRole)
         assertTrue(parsed[1].isLocalUser)
     }
 

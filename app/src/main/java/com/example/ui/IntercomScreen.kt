@@ -1,12 +1,16 @@
 package com.example.ui
 
+import android.Manifest
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.PowerManager
 import android.provider.Settings
-import androidx.compose.animation.AnimatedContent
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -14,6 +18,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,31 +28,32 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.BluetoothSearching
 import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Podcasts
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SportsMotorsports
-import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -57,30 +63,31 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
-import com.example.network.AudioOutputMode
 import com.example.network.ConnectionStatus
+import com.example.network.IntercomPacketProtocol
 import com.example.network.IntercomRole
 import com.example.network.IntercomUiState
-import com.example.network.QuickSignalCode
 import com.example.network.TalkMode
 import com.example.ui.components.AudioRouteSelectorCard
 import com.example.ui.components.CockpitStatusHeader
 import com.example.ui.components.ConnectedRidersCard
 import com.example.ui.components.GiantVoiceControlButton
 import com.example.ui.components.HostQrPinDialog
-import com.example.ui.components.MemberJoinPinDialog
 import com.example.ui.components.QuickSignalsPanel
 import com.example.ui.components.RadarPulseVisual
 import com.example.ui.components.SosHoldButton
@@ -100,6 +107,8 @@ import com.example.ui.theme.RiderAmber
 import com.example.ui.theme.RiderAmberContainer
 import com.example.ui.theme.TextHighContrast
 import com.example.ui.theme.TextSecondary
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import kotlinx.coroutines.delay
 
 @Composable
@@ -108,11 +117,26 @@ fun IntercomScreen(
     onOpenSettings: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+
     var pendingRoleAction by remember { mutableStateOf<IntercomRole?>(null) }
     var pendingMemberPin by remember { mutableStateOf<String?>(null) }
+    var memberPinInput by remember { mutableStateOf("") }
     var showHostQrDialog by remember { mutableStateOf(false) }
-    var showMemberJoinDialog by remember { mutableStateOf(false) }
+    var isIgnoringBatteryOpt by remember { mutableStateOf(isBatteryOptimizationIgnored(context)) }
+
+    // Re-check battery optimization status whenever returning from system settings
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                isIgnoringBatteryOpt = isBatteryOptimizationIgnored(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val permissionController = rememberIntercomPermissionController(
         onAllCriticalGranted = {
@@ -145,81 +169,338 @@ fun IntercomScreen(
         }
     }
 
-    BoxWithConstraints(
-        modifier = modifier.fillMaxSize()
-    ) {
-        val isWideScreen = maxWidth >= 680.dp
+    val qrScanLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
+        val raw = result.contents
+        if (!raw.isNullOrBlank()) {
+            val extractedPin = IntercomPacketProtocol.parseQrPin(raw)
+            if (extractedPin != null) {
+                memberPinInput = extractedPin
+                triggerRoleStart(IntercomRole.MEMBER_RIDER, extractedPin)
+            } else {
+                Toast.makeText(
+                    context,
+                    "QR bukan kode room BoncengTalk yang valid.",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
 
-        Column(
+    val launchQrScanner: () -> Unit = {
+        val options = ScanOptions().apply {
+            setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+            setPrompt("Arahkan kamera ke QR Konvoi Host")
+            setBeepEnabled(true)
+            setOrientationLocked(false)
+        }
+        qrScanLauncher.launch(options)
+    }
+
+    val cameraPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            launchQrScanner()
+        } else {
+            Toast.makeText(
+                context,
+                "Izin kamera diperlukan untuk memindai QR Konvoi.",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    val onScanQrClick: () -> Unit = {
+        val hasCam = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasCam) {
+            launchQrScanner()
+        } else {
+            cameraPermLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    val stage = when (uiState.connectionStatus) {
+        ConnectionStatus.IDLE -> KonvoiStage.STANDBY
+        ConnectionStatus.CONNECTED -> KonvoiStage.CONNECTED
+        else -> KonvoiStage.SEARCHING
+    }
+
+    var elapsedSec by remember(uiState.connectedSinceMs) { mutableLongStateOf(0L) }
+    LaunchedEffect(uiState.connectedSinceMs) {
+        val startMs = uiState.connectedSinceMs ?: return@LaunchedEffect
+        while (true) {
+            elapsedSec = ((System.currentTimeMillis() - startMs) / 1000L).coerceAtLeast(0L)
+            delay(1000L)
+        }
+    }
+    val formattedDuration = remember(elapsedSec) {
+        val mins = elapsedSec / 60
+        val secs = elapsedSec % 60
+        String.format("%02d:%02d", mins, secs)
+    }
+
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val maxContentWidth = if (maxWidth >= 680.dp) 820.dp else 600.dp
+
+        LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = if (isWideScreen) 920.dp else 600.dp)
-                .align(Alignment.TopCenter)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .widthIn(max = maxContentWidth)
+                .align(Alignment.TopCenter),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            CockpitStatusHeader(
-                connectionStatus = uiState.connectionStatus,
-                signalQuality = uiState.primarySignalQuality,
-                batteryPercent = uiState.batteryPercent
-            )
-
-            AnimatedVisibility(visible = !uiState.errorMessage.isNullOrBlank()) {
-                RadioErrorBanner(
-                    message = uiState.errorMessage.orEmpty(),
-                    onDismiss = viewModel::dismissError
+            item(key = "header") {
+                CockpitStatusHeader(
+                    connectionStatus = uiState.connectionStatus,
+                    signalQuality = uiState.primarySignalQuality,
+                    batteryPercent = uiState.batteryPercent,
+                    onScanQrClick = if (stage == KonvoiStage.STANDBY) onScanQrClick else null
                 )
             }
 
-            if (!permissionController.allCriticalGranted && !uiState.isSessionActive) {
-                PermissionGuideCard(controller = permissionController)
-            }
-
-            AnimatedContent(
-                targetState = when (uiState.connectionStatus) {
-                    ConnectionStatus.IDLE -> CockpitStage.STANDBY
-                    ConnectionStatus.CONNECTED -> CockpitStage.CONNECTED
-                    else -> CockpitStage.SEARCHING
-                },
-                transitionSpec = { fadeIn() togetherWith fadeOut() },
-                label = "cockpit_stage"
-            ) { stage ->
-                when (stage) {
-                    CockpitStage.STANDBY -> StandbyCockpitContent(
-                        uiState = uiState,
-                        onOpenSettings = onOpenSettings,
-                        onShowHostQrPin = { showHostQrDialog = true },
-                        onStartHost = { triggerRoleStart(IntercomRole.HOST_ROAD_CAPTAIN, uiState.roomPin) },
-                        onStartMember = { showMemberJoinDialog = true },
-                        onSelectAudioOutput = viewModel::selectAudioOutput
-                    )
-
-                    CockpitStage.SEARCHING -> SearchingCockpitContent(
-                        uiState = uiState,
-                        onShowHostQrPin = { showHostQrDialog = true },
-                        onSelectAudioOutput = viewModel::selectAudioOutput,
-                        onCancel = viewModel::disconnect
-                    )
-
-                    CockpitStage.CONNECTED -> ConnectedCockpitContent(
-                        uiState = uiState,
-                        isWideScreen = isWideScreen,
-                        onToggleMute = viewModel::toggleMute,
-                        onTalkModeChange = viewModel::setTalkMode,
-                        onPttChanged = viewModel::setPttPressed,
-                        onSendSignal = viewModel::sendQuickSignal,
-                        onTriggerSos = viewModel::triggerSos,
-                        onCancelSos = viewModel::cancelSos,
-                        onShowHostQrPin = { showHostQrDialog = true },
-                        onOpenSettings = onOpenSettings,
-                        onSelectAudioOutput = viewModel::selectAudioOutput,
-                        onDisconnect = viewModel::disconnect
-                    )
+            if (!uiState.errorMessage.isNullOrBlank()) {
+                item(key = "error_banner") {
+                    AnimatedVisibility(visible = true) {
+                        RadioErrorBanner(
+                            message = uiState.errorMessage.orEmpty(),
+                            onDismiss = viewModel::dismissError
+                        )
+                    }
                 }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
+            if (!permissionController.allCriticalGranted && !uiState.isSessionActive) {
+                item(key = "permission_guide") {
+                    PermissionGuideCard(controller = permissionController)
+                }
+            }
+
+            when (stage) {
+                KonvoiStage.STANDBY -> {
+                    item(key = "rider_identity") {
+                        RiderIdentityRow(
+                            uiState = uiState,
+                            onClick = onOpenSettings
+                        )
+                    }
+
+                    item(key = "host_card") {
+                        HostRoomCard(
+                            roomPin = uiState.roomPin,
+                            onStartHost = { triggerRoleStart(IntercomRole.HOST_ROAD_CAPTAIN, uiState.roomPin) },
+                            onShowQrPin = { showHostQrDialog = true }
+                        )
+                    }
+
+                    item(key = "member_join_card") {
+                        MemberJoinInlineCard(
+                            pinInput = memberPinInput,
+                            onPinChange = { memberPinInput = IntercomPacketProtocol.sanitizePin(it) },
+                            onJoinClick = {
+                                if (IntercomPacketProtocol.isValidPin(memberPinInput)) {
+                                    triggerRoleStart(IntercomRole.MEMBER_RIDER, memberPinInput)
+                                }
+                            }
+                        )
+                    }
+
+                    item(key = "standby_audio_route") {
+                        AudioRouteSelectorCard(
+                            audioRoute = uiState.audioRoute,
+                            onSelectMode = viewModel::selectAudioOutput
+                        )
+                    }
+                }
+
+                KonvoiStage.SEARCHING -> {
+                    item(key = "searching_card") {
+                        SearchingStatusCard(
+                            uiState = uiState,
+                            onShowHostQrPin = { showHostQrDialog = true }
+                        )
+                    }
+
+                    item(key = "searching_audio_route") {
+                        AudioRouteSelectorCard(
+                            audioRoute = uiState.audioRoute,
+                            onSelectMode = viewModel::selectAudioOutput
+                        )
+                    }
+
+                    item(key = "cancel_search") {
+                        OutlinedButton(
+                            onClick = viewModel::disconnect,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(56.dp)
+                                .testTag("cancel_search_button"),
+                            shape = MaterialTheme.shapes.large,
+                            border = BorderStroke(2.dp, MuteCrimson),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MuteCrimson)
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(20.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(R.string.action_cancel).uppercase(),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+
+                KonvoiStage.CONNECTED -> {
+                    item(key = "roster") {
+                        ConnectedRidersCard(
+                            riders = uiState.connectedRiders,
+                            role = uiState.role,
+                            isAdvertisingOpen = uiState.isAdvertisingOpen,
+                            formattedDuration = formattedDuration,
+                            diagnostics = uiState.audioDiagnostics
+                        )
+                    }
+
+                    if (!isIgnoringBatteryOpt) {
+                        item(key = "battery_opt_reminder") {
+                            BatteryOptimizationReminder(
+                                onClick = { openBatteryOptimizationSettings(context) }
+                            )
+                        }
+                    }
+
+                    if (uiState.role == IntercomRole.HOST_ROAD_CAPTAIN) {
+                        item(key = "connected_qr_button") {
+                            OutlinedButton(
+                                onClick = { showHostQrDialog = true },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("connected_show_qr_pin_button"),
+                                shape = MaterialTheme.shapes.medium,
+                                border = BorderStroke(1.2.dp, RiderAmber)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.QrCode2,
+                                    contentDescription = null,
+                                    tint = RiderAmber,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "${stringResource(R.string.pin_show_qr_button)} • ",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = RiderAmber
+                                )
+                                Text(
+                                    text = uiState.roomPin,
+                                    style = MaterialTheme.typography.labelLarge.copy(fontFamily = FontFamily.Monospace),
+                                    color = TextHighContrast,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+
+                    item(key = "voice_controls") {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            TalkModeToggleBar(
+                                talkMode = uiState.talkMode,
+                                onSelectMode = viewModel::setTalkMode
+                            )
+
+                            GiantVoiceControlButton(
+                                isMuted = uiState.isMuted,
+                                talkMode = uiState.talkMode,
+                                isPttPressed = uiState.isPttPressed,
+                                isTransmitting = uiState.isTransmitting,
+                                micLevel = uiState.micLevel,
+                                onToggleMute = viewModel::toggleMute,
+                                onPttChanged = viewModel::setPttPressed
+                            )
+
+                            if (uiState.talkMode != TalkMode.ALWAYS_ON_VOX) {
+                                OutlinedButton(
+                                    onClick = viewModel::toggleMute,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("ptt_mute_override_button"),
+                                    shape = MaterialTheme.shapes.medium,
+                                    border = BorderStroke(1.5.dp, if (uiState.isMuted) LiveEmerald else MuteCrimson)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.MicOff,
+                                        contentDescription = null,
+                                        tint = if (uiState.isMuted) LiveEmerald else MuteCrimson,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = if (uiState.isMuted) "BUKA KUNCI MUTE" else "KUNCI MUTE MIKROFON",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (uiState.isMuted) LiveEmerald else MuteCrimson
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    item(key = "quick_signals") {
+                        QuickSignalsPanel(onSendSignal = viewModel::sendQuickSignal)
+                    }
+
+                    item(key = "sos_button") {
+                        SosHoldButton(
+                            isLocalSosActive = uiState.isLocalSosActive,
+                            onTriggerSos = viewModel::triggerSos,
+                            onCancelSos = viewModel::cancelSos
+                        )
+                    }
+
+                    item(key = "connected_audio_route") {
+                        AudioRouteSelectorCard(
+                            audioRoute = uiState.audioRoute,
+                            onSelectMode = viewModel::selectAudioOutput
+                        )
+                    }
+
+                    item(key = "disconnect_button") {
+                        Button(
+                            onClick = viewModel::disconnect,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(56.dp)
+                                .testTag("disconnect_button"),
+                            shape = MaterialTheme.shapes.large,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MuteCrimsonContainer,
+                                contentColor = MuteCrimson
+                            ),
+                            border = BorderStroke(2.dp, MuteCrimson)
+                        ) {
+                            Icon(Icons.Rounded.CallEnd, contentDescription = null, modifier = Modifier.size(20.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(R.string.action_disconnect).uppercase(),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+
+            item(key = "bottom_spacer") {
+                Spacer(modifier = Modifier.height(6.dp))
+            }
         }
     }
 
@@ -240,23 +521,368 @@ fun IntercomScreen(
             onDismiss = { showHostQrDialog = false }
         )
     }
-
-    if (showMemberJoinDialog) {
-        MemberJoinPinDialog(
-            initialPin = "",
-            onJoinWithPin = { enteredPin ->
-                showMemberJoinDialog = false
-                triggerRoleStart(IntercomRole.MEMBER_RIDER, enteredPin)
-            },
-            onDismiss = { showMemberJoinDialog = false }
-        )
-    }
 }
 
-private enum class CockpitStage {
+private enum class KonvoiStage {
     STANDBY,
     SEARCHING,
     CONNECTED
+}
+
+@Composable
+private fun RiderIdentityRow(
+    uiState: IntercomUiState,
+    onClick: () -> Unit
+) {
+    val subtitle = buildString {
+        append(uiState.riderRole.label)
+        if (uiState.motorName.isNotBlank()) {
+            append(" · ")
+            append(uiState.motorName)
+        }
+    }
+    Surface(
+        onClick = onClick,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("rider_name_pill_button"),
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, CockpitSurfaceBorder)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(LiveEmeraldContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SportsMotorsports,
+                        contentDescription = stringResource(R.string.rider_name_label),
+                        tint = LiveEmerald,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = uiState.localDeviceName.ifBlank { "Atur Nama Rider" },
+                        style = MaterialTheme.typography.titleSmall,
+                        color = TextHighContrast,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = "Ubah profil di Setelan",
+                tint = TextSecondary,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun HostRoomCard(
+    roomPin: String,
+    onStartHost: () -> Unit,
+    onShowQrPin: () -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        color = RiderAmberContainer,
+        border = BorderStroke(1.5.dp, RiderAmber)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(MaterialTheme.shapes.small)
+                    .clickable(onClick = onStartHost)
+                    .testTag("start_host_button"),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(CircleShape)
+                        .background(RiderAmber),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Podcasts,
+                        contentDescription = stringResource(R.string.role_host_title),
+                        tint = OnAccentDark,
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Buat Room (Host)",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = TextHighContrast,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "PIN $roomPin · Offline P2P Star",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = RiderAmber
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = RiderAmber
+                )
+            }
+
+            OutlinedButton(
+                onClick = onShowQrPin,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("standby_show_qr_pin_button"),
+                shape = MaterialTheme.shapes.small,
+                border = BorderStroke(1.dp, RiderAmber.copy(alpha = 0.7f))
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.QrCode2,
+                    contentDescription = null,
+                    tint = RiderAmber,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Tampilkan QR & PIN ($roomPin)",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = RiderAmber
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MemberJoinInlineCard(
+    pinInput: String,
+    onPinChange: (String) -> Unit,
+    onJoinClick: () -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        color = BoncengerCyanContainer,
+        border = BorderStroke(1.5.dp, BoncengerCyan)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "Gabung Room (Member)",
+                style = MaterialTheme.typography.titleMedium,
+                color = TextHighContrast,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = "Masukkan 4 digit PIN atau ketuk ikon Scan QR di kanan atas.",
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = pinInput,
+                    onValueChange = onPinChange,
+                    label = { Text("PIN 4 Digit") },
+                    placeholder = { Text("4829") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("member_pin_input"),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = BoncengerCyan,
+                        unfocusedBorderColor = CockpitSurfaceBorder,
+                        focusedContainerColor = CockpitSurfaceElevated,
+                        unfocusedContainerColor = CockpitSurfaceElevated,
+                        focusedTextColor = TextHighContrast,
+                        unfocusedTextColor = TextHighContrast,
+                        cursorColor = BoncengerCyan
+                    )
+                )
+
+                Button(
+                    onClick = onJoinClick,
+                    enabled = IntercomPacketProtocol.isValidPin(pinInput),
+                    modifier = Modifier
+                        .height(56.dp)
+                        .testTag("start_member_button"),
+                    shape = MaterialTheme.shapes.small,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = BoncengerCyan,
+                        contentColor = OnAccentDark
+                    )
+                ) {
+                    Text(
+                        text = stringResource(R.string.pin_join_button),
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchingStatusCard(
+    uiState: IntercomUiState,
+    onShowHostQrPin: () -> Unit
+) {
+    val isReconnecting = uiState.connectionStatus == ConnectionStatus.RECONNECTING
+    val accentColor = when {
+        isReconnecting -> MuteCrimson
+        uiState.role == IntercomRole.HOST_ROAD_CAPTAIN -> RiderAmber
+        else -> BoncengerCyan
+    }
+    val radarIcon = when {
+        isReconnecting -> Icons.Rounded.Refresh
+        uiState.role == IntercomRole.HOST_ROAD_CAPTAIN -> Icons.Rounded.Podcasts
+        else -> Icons.Rounded.BluetoothSearching
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.extraLarge,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.5.dp, accentColor.copy(alpha = 0.65f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 22.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            RadarPulseVisual(
+                accentColor = accentColor,
+                icon = radarIcon
+            )
+
+            Text(
+                text = when (uiState.connectionStatus) {
+                    ConnectionStatus.ADVERTISING -> "ROOM TERBUKA • PIN ${uiState.roomPin}"
+                    ConnectionStatus.DISCOVERING -> "MENCARI ROOM ${uiState.roomPin}"
+                    ConnectionStatus.CONNECTING -> "BERGABUNG KE ROOM…"
+                    ConnectionStatus.RECONNECTING -> "MENYAMBUNG ULANG…"
+                    else -> "MEMPROSES…"
+                },
+                style = MaterialTheme.typography.titleMedium,
+                color = accentColor,
+                textAlign = TextAlign.Center,
+                fontWeight = FontWeight.Bold
+            )
+
+            Text(
+                text = uiState.statusMessage ?: "Pastikan Bluetooth & Wi-Fi aktif di semua HP rider.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = TextSecondary,
+                textAlign = TextAlign.Center
+            )
+
+            if (uiState.role == IntercomRole.HOST_ROAD_CAPTAIN) {
+                Button(
+                    onClick = onShowHostQrPin,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("searching_show_qr_pin_button"),
+                    shape = MaterialTheme.shapes.medium,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = RiderAmber,
+                        contentColor = OnAccentDark
+                    )
+                ) {
+                    Icon(Icons.Rounded.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = stringResource(R.string.pin_show_qr_button),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BatteryOptimizationReminder(onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("konvoi_battery_opt_reminder"),
+        shape = MaterialTheme.shapes.small,
+        color = RiderAmberContainer.copy(alpha = 0.7f),
+        border = BorderStroke(1.dp, RiderAmber.copy(alpha = 0.6f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.BatteryChargingFull,
+                contentDescription = "Optimasi baterai",
+                tint = RiderAmber,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = "Izinkan berjalan di latar belakang agar audio tidak terputus saat layar mati.",
+                style = MaterialTheme.typography.labelSmall,
+                color = TextHighContrast,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                text = "Atur",
+                style = MaterialTheme.typography.labelSmall,
+                color = RiderAmber,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
 }
 
 @Composable
@@ -353,657 +979,22 @@ private fun RadioErrorBanner(
     }
 }
 
-@Composable
-private fun StandbyCockpitContent(
-    uiState: IntercomUiState,
-    onOpenSettings: () -> Unit,
-    onShowHostQrPin: () -> Unit,
-    onStartHost: () -> Unit,
-    onStartMember: () -> Unit,
-    onSelectAudioOutput: (AudioOutputMode) -> Unit
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        // Compact tappable Rider Name pill linking cleanly to Setelan tab
-        Surface(
-            onClick = onOpenSettings,
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("rider_name_pill_button"),
-            shape = MaterialTheme.shapes.large,
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, CockpitSurfaceBorder)
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(LiveEmeraldContainer),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.SportsMotorsports,
-                            contentDescription = stringResource(R.string.rider_name_label),
-                            tint = LiveEmerald,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = stringResource(R.string.rider_name_label).uppercase(),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = TextSecondary
-                        )
-                        Text(
-                            text = uiState.localDeviceName.ifBlank { "Atur Nama Rider" },
-                            style = MaterialTheme.typography.titleMedium,
-                            color = TextHighContrast,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Text(
-                        text = "Ubah",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = LiveEmerald
-                    )
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
-                        contentDescription = "Buka Setelan",
-                        tint = LiveEmerald,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
-        }
-
-        // Role Button 1: Host (Road Captain) - P2P_STAR Advertising + Smart Relay
-        RoleActionCard(
-            title = stringResource(R.string.role_host_title),
-            subtitle = stringResource(R.string.role_host_subtitle),
-            badge = "HOST • PIN ${uiState.roomPin} • SMART RELAY",
-            icon = Icons.Rounded.Podcasts,
-            accentColor = RiderAmber,
-            containerColor = RiderAmberContainer,
-            testTag = "start_host_button",
-            onClick = onStartHost
-        )
-
-        OutlinedButton(
-            onClick = onShowHostQrPin,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-                .testTag("standby_show_qr_pin_button"),
-            shape = MaterialTheme.shapes.medium,
-            border = BorderStroke(1.dp, RiderAmber.copy(alpha = 0.7f))
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.QrCode2,
-                contentDescription = stringResource(R.string.pin_show_qr_button),
-                tint = RiderAmber,
-                modifier = Modifier.size(18.dp)
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = "Atur PIN & QR Room (${uiState.roomPin})",
-                style = MaterialTheme.typography.labelLarge,
-                color = RiderAmber
-            )
-        }
-
-        // Role Button 2: Member (Rider) - Join Group via PIN or QR Scan
-        RoleActionCard(
-            title = stringResource(R.string.role_member_title),
-            subtitle = "Masukkan 4 digit PIN atau Scan QR Road Captain",
-            badge = "MEMBER • PIN / SCAN QR",
-            icon = Icons.Rounded.Groups,
-            accentColor = BoncengerCyan,
-            containerColor = BoncengerCyanContainer,
-            testTag = "start_member_button",
-            onClick = onStartMember
-        )
-
-        AudioRouteSelectorCard(
-            audioRoute = uiState.audioRoute,
-            onSelectMode = onSelectAudioOutput
-        )
-
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = MaterialTheme.shapes.medium,
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
-            border = BorderStroke(1.dp, CockpitSurfaceBorder.copy(alpha = 0.6f))
-        ) {
-            Row(
-                modifier = Modifier.padding(14.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.WifiOff,
-                    contentDescription = "Mode Touring Offline",
-                    tint = LiveEmerald,
-                    modifier = Modifier.size(22.dp)
-                )
-                Spacer(modifier = Modifier.width(12.dp))
-                Text(
-                    text = "Grup Touring Offline (3–6 Motor) • Audio low-latency 40ms G.711 µ-Law tanpa paket data atau Hotspot manual.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = TextSecondary
-                )
-            }
-        }
-    }
+private fun isBatteryOptimizationIgnored(context: Context): Boolean {
+    val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
+    return pm.isIgnoringBatteryOptimizations(context.packageName)
 }
 
-@Composable
-private fun RoleActionCard(
-    title: String,
-    subtitle: String,
-    badge: String,
-    icon: ImageVector,
-    accentColor: Color,
-    containerColor: Color,
-    testTag: String,
-    onClick: () -> Unit
-) {
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(114.dp)
-            .clip(MaterialTheme.shapes.large)
-            .clickable(onClick = onClick)
-            .testTag(testTag),
-        shape = MaterialTheme.shapes.large,
-        color = containerColor,
-        border = BorderStroke(2.dp, accentColor)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 18.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(60.dp)
-                    .clip(CircleShape)
-                    .background(accentColor),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = title,
-                    tint = OnAccentDark,
-                    modifier = Modifier.size(32.dp)
-                )
-            }
-            Spacer(modifier = Modifier.width(14.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(
-                    text = badge,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = accentColor,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = TextHighContrast
-                )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = TextSecondary
-                )
-            }
+fun openBatteryOptimizationSettings(context: Context) {
+    val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    runCatching {
+        context.startActivity(intent)
+    }.onFailure {
+        val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.fromParts("package", context.packageName, null)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-    }
-}
-
-@Composable
-private fun SearchingCockpitContent(
-    uiState: IntercomUiState,
-    onShowHostQrPin: () -> Unit,
-    onSelectAudioOutput: (AudioOutputMode) -> Unit,
-    onCancel: () -> Unit
-) {
-    val isReconnecting = uiState.connectionStatus == ConnectionStatus.RECONNECTING
-    val accentColor = when {
-        isReconnecting -> MuteCrimson
-        uiState.role == IntercomRole.HOST_ROAD_CAPTAIN -> RiderAmber
-        else -> BoncengerCyan
-    }
-    val radarIcon = when {
-        isReconnecting -> Icons.Rounded.Refresh
-        uiState.role == IntercomRole.HOST_ROAD_CAPTAIN -> Icons.Rounded.Podcasts
-        else -> Icons.Rounded.BluetoothSearching
-    }
-
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = MaterialTheme.shapes.extraLarge,
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.5.dp, accentColor.copy(alpha = 0.65f))
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 26.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                RadarPulseVisual(
-                    accentColor = accentColor,
-                    icon = radarIcon
-                )
-
-                Text(
-                    text = when (uiState.connectionStatus) {
-                        ConnectionStatus.ADVERTISING -> "ROOM ROAD CAPTAIN TERBUKA"
-                        ConnectionStatus.DISCOVERING -> "MENCARI ROAD CAPTAIN"
-                        ConnectionStatus.CONNECTING -> "BERGABUNG KE GRUP…"
-                        ConnectionStatus.RECONNECTING -> "MENYAMBUNG ULANG OTOMATIS"
-                        else -> "MEMPROSES…"
-                    },
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = accentColor,
-                    textAlign = TextAlign.Center
-                )
-
-                Text(
-                    text = uiState.statusMessage ?: "Pastikan Bluetooth & Wi-Fi aktif di semua HP rider.",
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = TextSecondary,
-                    textAlign = TextAlign.Center
-                )
-
-                Surface(
-                    shape = MaterialTheme.shapes.small,
-                    color = CockpitSurfaceElevated
-                ) {
-                    Text(
-                        text = "Nama Rider: ${uiState.localDeviceName} • PIN ${uiState.roomPin}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = TextHighContrast,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                    )
-                }
-
-                if (uiState.role == IntercomRole.HOST_ROAD_CAPTAIN) {
-                    Button(
-                        onClick = onShowHostQrPin,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp)
-                            .testTag("searching_show_qr_pin_button"),
-                        shape = MaterialTheme.shapes.medium,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = RiderAmber,
-                            contentColor = OnAccentDark
-                        )
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.QrCode2,
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = stringResource(R.string.pin_show_qr_button),
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-            }
-        }
-
-        AudioRouteSelectorCard(
-            audioRoute = uiState.audioRoute,
-            onSelectMode = onSelectAudioOutput
-        )
-
-        OutlinedButton(
-            onClick = onCancel,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(60.dp)
-                .testTag("cancel_search_button"),
-            shape = MaterialTheme.shapes.large,
-            border = BorderStroke(2.dp, MuteCrimson),
-            colors = ButtonDefaults.outlinedButtonColors(contentColor = MuteCrimson)
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Close,
-                contentDescription = null,
-                modifier = Modifier.size(22.dp)
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = stringResource(R.string.action_cancel).uppercase(),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
-            )
-        }
-    }
-}
-
-@Composable
-private fun ConnectedCockpitContent(
-    uiState: IntercomUiState,
-    isWideScreen: Boolean,
-    onToggleMute: () -> Unit,
-    onTalkModeChange: (TalkMode) -> Unit,
-    onPttChanged: (Boolean) -> Unit,
-    onSendSignal: (QuickSignalCode) -> Unit,
-    onTriggerSos: () -> Unit,
-    onCancelSos: () -> Unit,
-    onShowHostQrPin: () -> Unit,
-    onOpenSettings: () -> Unit,
-    onSelectAudioOutput: (AudioOutputMode) -> Unit,
-    onDisconnect: () -> Unit
-) {
-    var elapsedSec by remember(uiState.connectedSinceMs) { mutableLongStateOf(0L) }
-    LaunchedEffect(uiState.connectedSinceMs) {
-        val startMs = uiState.connectedSinceMs ?: return@LaunchedEffect
-        while (true) {
-            elapsedSec = ((System.currentTimeMillis() - startMs) / 1000L).coerceAtLeast(0L)
-            delay(1000L)
-        }
-    }
-    val formattedDuration = remember(elapsedSec) {
-        val mins = elapsedSec / 60
-        val secs = elapsedSec % 60
-        String.format("%02d:%02d", mins, secs)
-    }
-
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        // Multi-Rider Connected Roster ("X Rider Online") with green speaking indicators
-        ConnectedRidersCard(
-            riders = uiState.connectedRiders,
-            role = uiState.role,
-            isAdvertisingOpen = uiState.isAdvertisingOpen,
-            formattedDuration = formattedDuration,
-            diagnostics = uiState.audioDiagnostics
-        )
-
-        if (uiState.role == IntercomRole.HOST_ROAD_CAPTAIN) {
-            OutlinedButton(
-                onClick = onShowHostQrPin,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("connected_show_qr_pin_button"),
-                shape = MaterialTheme.shapes.medium,
-                border = BorderStroke(1.5.dp, RiderAmber)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.QrCode2,
-                    contentDescription = null,
-                    tint = RiderAmber,
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = "${stringResource(R.string.pin_show_qr_button)} • ",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = RiderAmber
-                )
-                Text(
-                    text = uiState.roomPin,
-                    style = MaterialTheme.typography.labelLarge.copy(fontFamily = FontFamily.Monospace),
-                    color = TextHighContrast,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-        }
-
-        if (isWideScreen) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    GiantVoiceControlButton(
-                        isMuted = uiState.isMuted,
-                        talkMode = uiState.talkMode,
-                        isPttPressed = uiState.isPttPressed,
-                        isTransmitting = uiState.isTransmitting,
-                        micLevel = uiState.micLevel,
-                        onToggleMute = onToggleMute,
-                        onPttChanged = onPttChanged
-                    )
-                    if (uiState.talkMode != TalkMode.ALWAYS_ON_VOX) {
-                        QuickMuteButtonInPtt(
-                            isMuted = uiState.isMuted,
-                            onToggleMute = onToggleMute
-                        )
-                    }
-                }
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    TalkModeToggleBar(
-                        talkMode = uiState.talkMode,
-                        onSelectMode = onTalkModeChange
-                    )
-                    AudioRouteSelectorCard(
-                        audioRoute = uiState.audioRoute,
-                        onSelectMode = onSelectAudioOutput
-                    )
-                    VoxStatusShortcutPill(
-                        uiState = uiState,
-                        onClick = onOpenSettings
-                    )
-                }
-            }
-        } else {
-            Box(
-                modifier = Modifier.fillMaxWidth(),
-                contentAlignment = Alignment.Center
-            ) {
-                GiantVoiceControlButton(
-                    isMuted = uiState.isMuted,
-                    talkMode = uiState.talkMode,
-                    isPttPressed = uiState.isPttPressed,
-                    isTransmitting = uiState.isTransmitting,
-                    micLevel = uiState.micLevel,
-                    onToggleMute = onToggleMute,
-                    onPttChanged = onPttChanged
-                )
-            }
-
-            if (uiState.talkMode != TalkMode.ALWAYS_ON_VOX) {
-                QuickMuteButtonInPtt(
-                    isMuted = uiState.isMuted,
-                    onToggleMute = onToggleMute
-                )
-            }
-
-            TalkModeToggleBar(
-                talkMode = uiState.talkMode,
-                onSelectMode = onTalkModeChange
-            )
-
-            QuickSignalsPanel(onSendSignal = onSendSignal)
-
-            SosHoldButton(
-                isLocalSosActive = uiState.isLocalSosActive,
-                onTriggerSos = onTriggerSos,
-                onCancelSos = onCancelSos
-            )
-
-            AudioRouteSelectorCard(
-                audioRoute = uiState.audioRoute,
-                onSelectMode = onSelectAudioOutput
-            )
-
-            VoxStatusShortcutPill(
-                uiState = uiState,
-                onClick = onOpenSettings
-            )
-        }
-
-        if (isWideScreen) {
-            QuickSignalsPanel(onSendSignal = onSendSignal)
-            SosHoldButton(
-                isLocalSosActive = uiState.isLocalSosActive,
-                onTriggerSos = onTriggerSos,
-                onCancelSos = onCancelSos
-            )
-        }
-
-        Button(
-            onClick = onDisconnect,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(60.dp)
-                .testTag("disconnect_button"),
-            shape = MaterialTheme.shapes.large,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = MuteCrimsonContainer,
-                contentColor = MuteCrimson
-            ),
-            border = BorderStroke(2.dp, MuteCrimson)
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.CallEnd,
-                contentDescription = null,
-                modifier = Modifier.size(22.dp)
-            )
-            Spacer(modifier = Modifier.width(10.dp))
-            Text(
-                text = stringResource(R.string.action_disconnect).uppercase(),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
-            )
-        }
-    }
-}
-
-@Composable
-private fun QuickMuteButtonInPtt(
-    isMuted: Boolean,
-    onToggleMute: () -> Unit
-) {
-    OutlinedButton(
-        onClick = onToggleMute,
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(50.dp)
-            .testTag("ptt_mute_override_button"),
-        shape = MaterialTheme.shapes.medium,
-        border = BorderStroke(1.5.dp, if (isMuted) LiveEmerald else MuteCrimson)
-    ) {
-        Icon(
-            imageVector = Icons.Rounded.MicOff,
-            contentDescription = null,
-            tint = if (isMuted) LiveEmerald else MuteCrimson,
-            modifier = Modifier.size(18.dp)
-        )
-        Spacer(modifier = Modifier.width(8.dp))
-        Text(
-            text = if (isMuted) "BUKA KUNCI MUTE" else "KUNCI MUTE MIKROFON",
-            style = MaterialTheme.typography.labelLarge,
-            color = if (isMuted) LiveEmerald else MuteCrimson
-        )
-    }
-}
-
-@Composable
-private fun VoxStatusShortcutPill(
-    uiState: IntercomUiState,
-    onClick: () -> Unit
-) {
-    val accent = when {
-        uiState.isMuted -> MuteCrimson
-        uiState.isTransmitting -> LiveEmerald
-        else -> TextSecondary
-    }
-    val statusText = when {
-        uiState.isMuted -> stringResource(R.string.vox_muted)
-        uiState.isTransmitting -> stringResource(R.string.vox_transmitting)
-        uiState.talkMode == TalkMode.PUSH_TO_TALK -> stringResource(R.string.vox_ptt_idle)
-        uiState.talkMode == TalkMode.PTT_TOGGLE -> "Ketuk tombol untuk mulai bicara"
-        else -> stringResource(R.string.vox_gated)
-    }
-    val voxPercent = (uiState.voxThreshold * 100).toInt().coerceIn(0, 100)
-
-    Surface(
-        onClick = onClick,
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("vox_settings_shortcut_button"),
-        shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, CockpitSurfaceBorder)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.GraphicEq,
-                    contentDescription = stringResource(R.string.vox_title),
-                    tint = accent,
-                    modifier = Modifier.size(20.dp)
-                )
-                Column {
-                    Text(
-                        text = "${stringResource(R.string.vox_title)} • Ambang $voxPercent%",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = TextSecondary
-                    )
-                    Text(
-                        text = statusText,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (uiState.isMuted || uiState.isTransmitting) accent else TextHighContrast,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-            Text(
-                text = "Setelan",
-                style = MaterialTheme.typography.labelMedium,
-                color = BoncengerCyan
-            )
-        }
+        runCatching { context.startActivity(fallback) }
     }
 }

@@ -12,7 +12,6 @@ import android.os.Bundle
 import android.os.Looper
 import android.util.Log
 import androidx.core.content.ContextCompat
-import com.example.garage.Vehicle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -275,7 +274,7 @@ class RideTrackerEngine private constructor(context: Context) {
 
     fun finalizeRideSession(
         title: String,
-        activeVehicle: Vehicle?
+        motorName: String
     ): RideSession {
         if (_state.value.recordingStatus == RideRecordingStatus.RECORDING) {
             flushTimerTick()
@@ -296,10 +295,10 @@ class RideTrackerEngine private constructor(context: Context) {
 
         val session = RideSession(
             title = title.trim().ifBlank { RouteCardMath.defaultRideTitle(rideStartWallMs.takeIf { it > 0L } ?: endTimeMillis) },
-            vehicleId = activeVehicle?.id,
-            vehicleName = activeVehicle?.name.orEmpty(),
-            vehicleType = activeVehicle?.type?.displayName.orEmpty(),
-            plateNumber = activeVehicle?.plateNumber.orEmpty(),
+            vehicleId = null,
+            vehicleName = motorName.trim(),
+            vehicleType = "",
+            plateNumber = "",
             startTimeMillis = rideStartWallMs.takeIf { it > 0L } ?: endTimeMillis,
             endTimeMillis = endTimeMillis,
             distanceKm = totalDistKm,

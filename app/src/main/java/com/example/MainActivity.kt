@@ -9,7 +9,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.cockpit.CockpitViewModel
-import com.example.garage.GarageViewModel
 import com.example.network.TalkMode
 import com.example.ui.IntercomViewModel
 import com.example.ui.MainAppShell
@@ -27,12 +26,10 @@ class MainActivity : ComponentActivity() {
         setContent {
             BoncengTalkTheme {
                 val intercomViewModel: IntercomViewModel = viewModel()
-                val garageViewModel: GarageViewModel = viewModel()
                 val cockpitViewModel: CockpitViewModel = viewModel()
                 intercomViewModelRef = intercomViewModel
                 MainAppShell(
                     intercomViewModel = intercomViewModel,
-                    garageViewModel = garageViewModel,
                     cockpitViewModel = cockpitViewModel
                 )
             }

@@ -67,6 +67,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.network.RiderRole
 import com.example.ui.theme.BoncengerCyan
 import com.example.ui.theme.CockpitSurfaceBorder
 import com.example.ui.theme.CockpitSurfaceElevated
@@ -442,10 +443,16 @@ fun RiderRadarSection(
                         )
 
                         val shortName = plotted.rider.name.split(" ").firstOrNull().orEmpty().take(8)
+                        val roleEnum = RiderRole.fromCode(plotted.rider.role)
+                        val roleTag = when (roleEnum) {
+                            RiderRole.KETUA -> "[K] "
+                            RiderRole.SWEEPER -> "[S] "
+                            RiderRole.RIDER -> ""
+                        }
                         val distLabel = RouteCardMath.formatMetersId(plotted.distanceMeters)
                         riderNamePaint.alpha = (alpha * 255).toInt().coerceIn(80, 255)
                         drawContext.canvas.nativeCanvas.drawText(
-                            "$shortName • $distLabel",
+                            "$roleTag$shortName • $distLabel",
                             markerPos.x,
                             markerPos.y - 22f,
                             riderNamePaint
@@ -542,13 +549,27 @@ fun RiderRadarSection(
                                 )
                             }
                             Column {
-                                Text(
-                                    text = plotted.rider.name,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = TextHighContrast,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                val roleEnum = RiderRole.fromCode(plotted.rider.role)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Text(
+                                        text = plotted.rider.name,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = TextHighContrast,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (roleEnum != RiderRole.RIDER) {
+                                        Text(
+                                            text = roleEnum.label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (roleEnum == RiderRole.KETUA) RiderAmber else BoncengerCyan,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
                                 Text(
                                     text = buildString {
                                         append(RouteCardMath.formatMetersId(plotted.distanceMeters))
@@ -615,11 +636,23 @@ private fun RiderLocationDetailDialog(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surface,
         title = {
-            Text(
-                text = r.name,
-                style = MaterialTheme.typography.headlineSmall,
-                color = if (r.isSos) MuteCrimson else TextHighContrast
-            )
+            val roleEnum = RiderRole.fromCode(r.role)
+            Column {
+                Text(
+                    text = r.name,
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = if (r.isSos) MuteCrimson else TextHighContrast
+                )
+                val meta = listOfNotNull(
+                    roleEnum.label,
+                    r.motorName.takeIf { it.isNotBlank() }
+                ).joinToString(" · ")
+                Text(
+                    text = meta,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (roleEnum == RiderRole.KETUA) RiderAmber else BoncengerCyan
+                )
+            }
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

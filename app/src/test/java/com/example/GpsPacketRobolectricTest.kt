@@ -18,6 +18,8 @@ class GpsPacketRobolectricTest {
         val original = RiderLocation(
             id = "rider_2",
             name = "Budi - NMAX",
+            role = "SWEEPER",
+            motorName = "Honda ADV 160",
             lat = -6.917464,
             lng = 107.619123,
             speedKmh = 64.5f,
@@ -37,6 +39,8 @@ class GpsPacketRobolectricTest {
         assertNotNull(decoded)
         assertEquals(original.id, decoded!!.id)
         assertEquals(original.name, decoded.name)
+        assertEquals(original.role, decoded.role)
+        assertEquals(original.motorName, decoded.motorName)
         assertEquals(original.lat, decoded.lat, 0.000001)
         assertEquals(original.lng, decoded.lng, 0.000001)
         assertEquals(original.speedKmh, decoded.speedKmh, 0.01f)

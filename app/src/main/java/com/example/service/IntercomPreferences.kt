@@ -2,11 +2,14 @@ package com.example.service
 
 import android.content.Context
 import com.example.network.AudioOutputMode
+import com.example.network.RiderRole
 import com.example.network.TalkMode
 import com.example.network.defaultDeviceDisplayName
 
 data class StoredIntercomSettings(
     val riderName: String = defaultDeviceDisplayName(),
+    val riderRole: RiderRole = RiderRole.RIDER,
+    val motorName: String = "",
     val voxThreshold: Float = 0.18f,
     val talkMode: TalkMode = TalkMode.ALWAYS_ON_VOX,
     val audioOutputMode: AudioOutputMode = AudioOutputMode.AUTO_BLUETOOTH,
@@ -16,14 +19,16 @@ data class StoredIntercomSettings(
 )
 
 /**
- * SharedPreferences-backed persistence for Rider Name and intercom audio preferences.
- * Reads synchronously on launch so Rider Name appears immediately with zero UI flicker.
+ * SharedPreferences-backed persistence for Rider Name, Role, Motor Name, and intercom preferences.
+ * Reads synchronously on launch so Rider info appears immediately with zero UI flicker.
  */
 class IntercomPreferences(context: Context) {
 
     companion object {
         private const val PREFS_NAME = "boncengtalk_rider_prefs"
         private const val KEY_RIDER_NAME = "rider_name"
+        private const val KEY_RIDER_ROLE = "rider_role"
+        private const val KEY_MOTOR_NAME = "motor_name"
         private const val KEY_VOX_THRESHOLD = "vox_threshold"
         private const val KEY_TALK_MODE = "talk_mode"
         private const val KEY_AUDIO_OUTPUT = "audio_output"
@@ -40,6 +45,9 @@ class IntercomPreferences(context: Context) {
             ?.takeIf { it.isNotEmpty() }
             ?: defaultDeviceDisplayName()
 
+        val savedRole = RiderRole.fromCode(prefs.getString(KEY_RIDER_ROLE, RiderRole.RIDER.code))
+        val savedMotor = prefs.getString(KEY_MOTOR_NAME, "")?.trim().orEmpty()
+
         val savedVox = prefs.getFloat(KEY_VOX_THRESHOLD, 0.18f).coerceIn(0f, 1f)
 
         val savedTalkMode = runCatching {
@@ -54,6 +62,8 @@ class IntercomPreferences(context: Context) {
 
         return StoredIntercomSettings(
             riderName = savedName,
+            riderRole = savedRole,
+            motorName = savedMotor,
             voxThreshold = savedVox,
             talkMode = savedTalkMode,
             audioOutputMode = savedAudioOutput,
@@ -66,6 +76,15 @@ class IntercomPreferences(context: Context) {
     fun saveRiderName(name: String) {
         val sanitized = name.trim().take(24)
         prefs.edit().putString(KEY_RIDER_NAME, sanitized).apply()
+    }
+
+    fun saveRiderRole(role: RiderRole) {
+        prefs.edit().putString(KEY_RIDER_ROLE, role.code).apply()
+    }
+
+    fun saveMotorName(motorName: String) {
+        val sanitized = motorName.trim().take(32)
+        prefs.edit().putString(KEY_MOTOR_NAME, sanitized).apply()
     }
 
     fun saveVoxThreshold(threshold: Float) {

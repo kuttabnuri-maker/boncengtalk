@@ -10,6 +10,17 @@ enum class IntercomRole {
     MEMBER_RIDER
 }
 
+enum class RiderRole(val code: String, val label: String) {
+    KETUA("KETUA", "Ketua"),
+    SWEEPER("SWEEPER", "Sweeper"),
+    RIDER("RIDER", "Rider");
+
+    companion object {
+        fun fromCode(raw: String?): RiderRole =
+            entries.firstOrNull { it.code.equals(raw?.trim(), ignoreCase = true) } ?: RIDER
+    }
+}
+
 enum class ConnectionStatus {
     IDLE,
     ADVERTISING,
@@ -53,6 +64,7 @@ enum class QuickSignalCode(
 data class ControlAlert(
     val type: String,
     val senderName: String,
+    val role: String = RiderRole.RIDER.code,
     val code: String = "",
     val lat: Double? = null,
     val lng: Double? = null,
@@ -60,6 +72,9 @@ data class ControlAlert(
 ) {
     val isSos: Boolean
         get() = type.equals("SOS", ignoreCase = true)
+
+    val riderRole: RiderRole
+        get() = RiderRole.fromCode(role)
 
     val quickSignal: QuickSignalCode?
         get() = QuickSignalCode.fromCode(code)
@@ -92,6 +107,7 @@ data class RiderInfo(
     val senderId: Int,
     val endpointId: String,
     val displayName: String,
+    val riderRole: RiderRole = RiderRole.RIDER,
     val isHost: Boolean = false,
     val isLocalUser: Boolean = false,
     val isSpeaking: Boolean = false,
@@ -123,6 +139,8 @@ data class AudioDiagnostics(
 
 data class IntercomUiState(
     val localDeviceName: String = defaultDeviceDisplayName(),
+    val riderRole: RiderRole = RiderRole.RIDER,
+    val motorName: String = "",
     val localSenderId: Int = 0,
     val role: IntercomRole = IntercomRole.NONE,
     val connectionStatus: ConnectionStatus = ConnectionStatus.IDLE,
@@ -154,13 +172,8 @@ data class IntercomUiState(
     val isLocalSosActive: Boolean = false,
     val activeSignalBanner: ControlAlert? = null,
     val activeSosAlert: ControlAlert? = null,
-    val isSimulatingRiders: Boolean = false,
-    val simulatedRiderLocations: Map<String, RiderLocation> = emptyMap(),
     val audioDiagnostics: AudioDiagnostics = AudioDiagnostics()
 ) {
-    val effectiveRiderLocations: Map<String, RiderLocation>
-        get() = if (isConnected) remoteRiderLocations else simulatedRiderLocations
-
     val remoteRiders: List<RiderInfo>
         get() = connectedRiders.filter { !it.isLocalUser }
 
@@ -253,6 +266,7 @@ object IntercomPacketProtocol {
         val json = JSONObject().apply {
             put("type", if (alert.isSos) "SOS" else "SIGNAL")
             put("senderName", alert.senderName)
+            put("role", alert.riderRole.code)
             put("code", alert.code)
             if (alert.lat != null && !alert.lat.isNaN()) put("lat", alert.lat) else put("lat", JSONObject.NULL)
             if (alert.lng != null && !alert.lng.isNaN()) put("lng", alert.lng) else put("lng", JSONObject.NULL)
@@ -273,6 +287,7 @@ object IntercomPacketProtocol {
             val type = obj.optString("type").trim().uppercase()
             if (type != "SIGNAL" && type != "SOS") return null
             val senderName = obj.optString("senderName").trim().ifBlank { "Rider" }
+            val role = RiderRole.fromCode(obj.optString("role")).code
             val code = obj.optString("code").trim()
             val lat = if (obj.isNull("lat")) null else obj.optDouble("lat", Double.NaN).takeUnless { it.isNaN() }
             val lng = if (obj.isNull("lng")) null else obj.optDouble("lng", Double.NaN).takeUnless { it.isNaN() }
@@ -280,6 +295,7 @@ object IntercomPacketProtocol {
             ControlAlert(
                 type = type,
                 senderName = senderName,
+                role = role,
                 code = code,
                 lat = lat,
                 lng = lng,
@@ -345,7 +361,7 @@ object IntercomPacketProtocol {
         val encodedBody = riders.joinToString("\n") { rider ->
             val cleanName = rider.displayName.replace("|", " ").replace("\n", " ").trim()
             val hostFlag = if (rider.isHost) "1" else "0"
-            "${rider.senderId}|$hostFlag|$cleanName"
+            "${rider.senderId}|$hostFlag|$cleanName|${rider.riderRole.code}"
         }.toByteArray(Charsets.UTF_8)
 
         val packet = ByteArray(1 + encodedBody.size)
@@ -361,15 +377,17 @@ object IntercomPacketProtocol {
 
         return body.lineSequence()
             .mapNotNull { line ->
-                val parts = line.split("|", limit = 3)
+                val parts = line.split("|", limit = 4)
                 if (parts.size < 3) return@mapNotNull null
                 val senderId = parts[0].toIntOrNull() ?: return@mapNotNull null
                 val isHost = parts[1] == "1"
                 val name = parts[2].ifBlank { if (isHost) "Road Captain" else "Rider #$senderId" }
+                val role = if (parts.size >= 4) RiderRole.fromCode(parts[3]) else RiderRole.RIDER
                 RiderInfo(
                     senderId = senderId,
                     endpointId = "rider_$senderId",
                     displayName = name,
+                    riderRole = role,
                     isHost = isHost,
                     isLocalUser = !isHost && name == localDisplayName
                 )
@@ -381,12 +399,15 @@ object IntercomPacketProtocol {
         val json = JSONObject().apply {
             put("id", location.id)
             put("name", location.name)
+            put("role", RiderRole.fromCode(location.role).code)
+            if (location.motorName.isNotBlank()) put("motor", location.motorName.trim().take(32))
             put("lat", location.lat)
             put("lng", location.lng)
             put("spd", location.speedKmh.toDouble())
             put("hdg", location.headingDeg.toDouble())
             put("alt", location.altitudeM)
             put("sos", location.isSos)
+            put("isSos", location.isSos)
             put("ts", location.lastUpdatedMs)
         }
         val body = json.toString().toByteArray(Charsets.UTF_8)
@@ -406,15 +427,18 @@ object IntercomPacketProtocol {
             val lat = obj.optDouble("lat", Double.NaN)
             val lng = obj.optDouble("lng", Double.NaN)
             if (lat.isNaN() || lng.isNaN()) return null
+            val isSos = obj.optBoolean("isSos", obj.optBoolean("sos", false))
             RiderLocation(
                 id = id,
                 name = obj.optString("name").ifBlank { "Rider" },
+                role = RiderRole.fromCode(obj.optString("role")).code,
+                motorName = obj.optString("motor").trim(),
                 lat = lat,
                 lng = lng,
                 speedKmh = obj.optDouble("spd", 0.0).toFloat(),
                 headingDeg = obj.optDouble("hdg", 0.0).toFloat(),
                 altitudeM = obj.optDouble("alt", 0.0),
-                isSos = obj.optBoolean("sos", false),
+                isSos = isSos,
                 lastUpdatedMs = obj.optLong("ts", System.currentTimeMillis())
             )
         }.getOrNull()

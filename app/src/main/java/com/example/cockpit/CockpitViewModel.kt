@@ -3,7 +3,6 @@ package com.example.cockpit
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.garage.Vehicle
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -37,12 +36,6 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
         tracker.startLocationUpdates()
     }
 
-    fun stopGpsIfNotRecording() {
-        if (tracker.state.value.recordingStatus == RideRecordingStatus.IDLE) {
-            tracker.stopLocationUpdates()
-        }
-    }
-
     fun setRadarZoom(zoom: RadarZoom) {
         _radarZoom.value = zoom
     }
@@ -56,7 +49,7 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
 
     fun startRecording() {
         tracker.startRecording()
-        _statusMessage.value = "Perekaman rute dimulai"
+        _statusMessage.value = "GPS & perekaman rute dimulai"
     }
 
     fun pauseRecording() {
@@ -76,10 +69,11 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
 
     fun finishAndSaveRide(
         title: String,
-        activeVehicle: Vehicle?,
+        motorName: String,
         onSaved: (RideSession) -> Unit
     ) {
-        val session = tracker.finalizeRideSession(title, activeVehicle)
+        val session = tracker.finalizeRideSession(title, motorName)
+        tracker.stopLocationUpdates()
         viewModelScope.launch {
             historyStore.saveRide(session)
             _statusMessage.value = "Perjalanan \"${session.title}\" tersimpan"

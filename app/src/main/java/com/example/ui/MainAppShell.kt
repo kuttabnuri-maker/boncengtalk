@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Garage
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Speed
@@ -58,8 +57,6 @@ import com.example.R
 import com.example.cockpit.CockpitScreen
 import com.example.cockpit.CockpitViewModel
 import com.example.cockpit.RideSession
-import com.example.garage.GarageScreen
-import com.example.garage.GarageViewModel
 import com.example.recap.RouteCardStudioScreen
 import com.example.ui.components.AutoUpdateDialogHost
 import com.example.ui.components.SignalBannerOverlay
@@ -90,11 +87,6 @@ enum class AppTab(
         icon = Icons.Rounded.Speed,
         testTag = "nav_tab_kokpit"
     ),
-    GARASI(
-        labelRes = R.string.nav_garasi,
-        icon = Icons.Rounded.Garage,
-        testTag = "nav_tab_garasi"
-    ),
     SETELAN(
         labelRes = R.string.nav_setelan,
         icon = Icons.Rounded.Settings,
@@ -103,23 +95,18 @@ enum class AppTab(
 }
 
 /**
- * Top-level 4-tab OLED Dark Mode shell for BoncengTalk.
- * Keeps both ViewModels and the active IntercomForegroundService alive across tab changes.
+ * Lean 3-tab OLED Dark Mode shell for BoncengTalk (Konvoi, Kokpit, Setelan).
+ * Keeps ViewModels and the active IntercomForegroundService alive across tab changes.
  */
 @Composable
 fun MainAppShell(
     intercomViewModel: IntercomViewModel,
-    garageViewModel: GarageViewModel,
     cockpitViewModel: CockpitViewModel,
     modifier: Modifier = Modifier
 ) {
     val intercomState by intercomViewModel.uiState.collectAsStateWithLifecycle()
     val updateState by intercomViewModel.updateState.collectAsStateWithLifecycle()
-    val loopbackState by intercomViewModel.loopbackState.collectAsStateWithLifecycle()
-    val pendingBackupPreview by intercomViewModel.pendingBackupPreview.collectAsStateWithLifecycle()
-    val utilityMessage by intercomViewModel.utilityMessage.collectAsStateWithLifecycle()
-    val isBackupBusy by intercomViewModel.isBackupBusy.collectAsStateWithLifecycle()
-    val garageState by garageViewModel.garageState.collectAsStateWithLifecycle()
+    val cockpitGpsState by cockpitViewModel.gpsState.collectAsStateWithLifecycle()
 
     var selectedTab by rememberSaveable { mutableStateOf(AppTab.KONVOI) }
     var studioRide by remember { mutableStateOf<RideSession?>(null) }
@@ -164,14 +151,6 @@ fun MainAppShell(
         }
     }
 
-    LaunchedEffect(utilityMessage) {
-        val msg = utilityMessage
-        if (!msg.isNullOrBlank()) {
-            snackbarHostState.showSnackbar(msg)
-            intercomViewModel.consumeUtilityMessage()
-        }
-    }
-
     Scaffold(
         modifier = modifier.fillMaxSize(),
         containerColor = CockpitVoid,
@@ -192,49 +171,49 @@ fun MainAppShell(
                         .fillMaxWidth()
                         .background(CockpitSurface)
                 ) {
-                HorizontalDivider(
-                    thickness = 1.dp,
-                    color = CockpitSurfaceBorder
-                )
-                NavigationBar(
-                    containerColor = CockpitSurface,
-                    contentColor = TextHighContrast,
-                    tonalElevation = 0.dp,
-                    windowInsets = WindowInsets.navigationBars
-                ) {
-                    AppTab.entries.forEach { tab ->
-                        val isSelected = selectedTab == tab
-                        val label = stringResource(tab.labelRes)
-                        NavigationBarItem(
-                            selected = isSelected,
-                            onClick = { selectedTab = tab },
-                            modifier = Modifier.testTag(tab.testTag),
-                            icon = {
-                                Icon(
-                                    imageVector = tab.icon,
-                                    contentDescription = label
+                    HorizontalDivider(
+                        thickness = 1.dp,
+                        color = CockpitSurfaceBorder
+                    )
+                    NavigationBar(
+                        containerColor = CockpitSurface,
+                        contentColor = TextHighContrast,
+                        tonalElevation = 0.dp,
+                        windowInsets = WindowInsets.navigationBars
+                    ) {
+                        AppTab.entries.forEach { tab ->
+                            val isSelected = selectedTab == tab
+                            val label = stringResource(tab.labelRes)
+                            NavigationBarItem(
+                                selected = isSelected,
+                                onClick = { selectedTab = tab },
+                                modifier = Modifier.testTag(tab.testTag),
+                                icon = {
+                                    Icon(
+                                        imageVector = tab.icon,
+                                        contentDescription = label
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = LiveEmerald,
+                                    selectedTextColor = LiveEmerald,
+                                    indicatorColor = LiveEmeraldContainer,
+                                    unselectedIconColor = TextSecondary,
+                                    unselectedTextColor = TextSecondary
                                 )
-                            },
-                            label = {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = LiveEmerald,
-                                selectedTextColor = LiveEmerald,
-                                indicatorColor = LiveEmeraldContainer,
-                                unselectedIconColor = TextSecondary,
-                                unselectedTextColor = TextSecondary
                             )
-                        )
+                        }
                     }
                 }
-            }
             }
         }
     ) { innerPadding ->
@@ -258,6 +237,7 @@ fun MainAppShell(
                 RouteCardStudioScreen(
                     ride = activeStudioRide,
                     riderName = intercomState.localDeviceName,
+                    motorName = intercomState.motorName.ifBlank { activeStudioRide.vehicleName },
                     onShowMessage = { msg ->
                         scope.launch {
                             snackbarHostState.showSnackbar(msg)
@@ -279,21 +259,9 @@ fun MainAppShell(
 
                         AppTab.KOKPIT -> CockpitScreen(
                             cockpitViewModel = cockpitViewModel,
-                            activeVehicle = garageState.activeVehicle,
                             intercomState = intercomState,
                             onToggleMute = intercomViewModel::toggleMute,
-                            onAddDistanceToOdometer = garageViewModel::addTripDistanceKm,
                             onOpenRideInStudio = { ride -> studioRide = ride },
-                            onShowMessage = { msg ->
-                                scope.launch {
-                                    snackbarHostState.showSnackbar(msg)
-                                }
-                            },
-                            onOpenGarage = { selectedTab = AppTab.GARASI }
-                        )
-
-                        AppTab.GARASI -> GarageScreen(
-                            viewModel = garageViewModel,
                             onShowMessage = { msg ->
                                 scope.launch {
                                     snackbarHostState.showSnackbar(msg)
@@ -303,33 +271,23 @@ fun MainAppShell(
 
                         AppTab.SETELAN -> SettingsScreen(
                             uiState = intercomState,
+                            isGpsRecording = cockpitGpsState.recordingStatus != com.example.cockpit.RideRecordingStatus.IDLE,
                             appVersionName = intercomViewModel.appVersionName,
                             updateState = updateState,
-                            loopbackState = loopbackState,
-                            pendingBackupPreview = pendingBackupPreview,
-                            isBackupBusy = isBackupBusy,
                             onRiderNameChange = intercomViewModel::updateRiderName,
+                            onRiderRoleChange = intercomViewModel::updateRiderRole,
+                            onMotorNameChange = intercomViewModel::updateMotorName,
                             onSelectAudioOutput = intercomViewModel::selectAudioOutput,
                             onVoxThresholdChange = intercomViewModel::setVoxThreshold,
                             onRogerBeepChange = intercomViewModel::setRogerBeepEnabled,
                             onVolumeDownPttChange = intercomViewModel::setVolumeDownPttEnabled,
                             onAutoDuckingChange = intercomViewModel::setAutoDuckingEnabled,
-                            onExportBackup = intercomViewModel::exportBackupToUri,
-                            onInspectBackup = intercomViewModel::inspectBackupFromUri,
-                            onConfirmRestore = intercomViewModel::confirmRestoreBackup,
-                            onDismissBackupPreview = intercomViewModel::dismissBackupPreview,
-                            onSelectLoopbackMode = intercomViewModel::selectLoopbackMode,
-                            onStartLoopback = intercomViewModel::startLoopbackTest,
-                            onStopLoopback = intercomViewModel::stopLoopbackTest,
-                            onSetRiderSimulation = intercomViewModel::setRiderSimulationEnabled,
-                            onTestQuickSignalTts = intercomViewModel::triggerTestQuickSignalTts,
-                            onTestSosAlert = intercomViewModel::triggerTestSosAlert,
                             onCheckUpdateManually = intercomViewModel::checkUpdateManually
                         )
                     }
                 }
 
-                // Global Quick Signal Banner visible across Konvoi, Kokpit, Garasi, and Setelan
+                // Global Quick Signal Banner visible across Konvoi, Kokpit, and Setelan
                 SignalBannerOverlay(
                     alert = intercomState.activeSignalBanner,
                     onDismiss = intercomViewModel::dismissSignalBanner,
